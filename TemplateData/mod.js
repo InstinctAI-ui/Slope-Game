@@ -848,7 +848,10 @@
     var varKlass = {};
     function headerOk(a) { var u = heapU32(); if (!u) return false; var k = u[a >> 2]; return k > 0 && (k & 3) === 0 && k < u.length * 4 && u[(a + 4) >> 2] === 0; }
     function majorityKlass(addrs) { var u = heapU32(), n = {}, best = 0, bk = 0; addrs.forEach(function (a) { if (!headerOk(a)) return; var k = u[a >> 2]; n[k] = (n[k] || 0) + 1; if (n[k] > best) { best = n[k]; bk = k; } }); return bk; }
-    function varKind(nm) { return /^ModCamera(?:Offset|Position)$/.test(nm) ? "vec3" : /^ModQ/.test(nm) ? "quat" : /^Mod(Block|Building|Tw)/.test(nm) ? "go" : /^(Score|SpeedUpCount)$/.test(nm) ? "int" : "float"; }
+    var RAMP_COLLIDER_COUNT = 4;  // matches tools/patch_ramp_colliders.py
+    var rampColliderNames = [];
+    for (var rc = 0; rc < RAMP_COLLIDER_COUNT; rc++) rampColliderNames.push("ModRampPosition" + rc, "ModQRamp" + rc);
+    function varKind(nm) { return /^(?:ModCamera(?:Offset|Position)|ModRampPosition[0-3])$/.test(nm) ? "vec3" : /^ModQ/.test(nm) ? "quat" : /^Mod(Block|Building|Tw)/.test(nm) ? "go" : /^(Score|SpeedUpCount)$/.test(nm) ? "int" : "float"; }
     function learnKlasses(found) {
         var u = heapU32(), f = heap32(); if (!u) return;
         if (!varKlass.float) varKlass.float = majorityKlass(["zforce", "yforce", "SteerForceLeft", "SteerForceRight"].reduce(function (acc, nm) { return acc.concat(liveOnly(found[nm] || H.vars[nm] || [])); }, []));
@@ -879,7 +882,7 @@
         var u = heapU32(), f = heap32(), u16 = heapU16(); if (!u) return;
         var t0 = performance.now(), N = u.length, STEP = 1 << 15;
         var B = { g: fbits(G0), b5: fbits(5), b105: fbits(10.5), bm4: fbits(-4), one: fbits(1), b10: fbits(10), bm10: fbits(-10), b300: fbits(300) };
-        var names = ["zforce", "yforce", "SteerForceLeft", "SteerForceRight", "Score", "SpeedUpCount", "ModSectionDelay", "ModQ1", "ModBuilding", "ModBuildingFlat", "ModBuildingZombie", "ModBuildingMort", "ModBuildingGandalf", "ModHold", "ModMark", "ModSpan", "ModCameraOffset", "ModQCamera", "ModCameraTick"].concat(PIECE_VARS.reduce(function (acc, v) { return acc.concat([v, v + "Flat", v + "P", v + "N"]); }, [])).filter(function (nm) { return !H.vars[nm] || !H.vars[nm].length; });
+        var names = ["zforce", "yforce", "SteerForceLeft", "SteerForceRight", "Score", "SpeedUpCount", "ModSectionDelay", "ModQ1", "ModBuilding", "ModBuildingFlat", "ModBuildingZombie", "ModBuildingMort", "ModBuildingGandalf", "ModHold", "ModMark", "ModSpan", "ModCameraOffset", "ModQCamera", "ModCameraTick"].concat(rampColliderNames, PIECE_VARS.reduce(function (acc, v) { return acc.concat([v, v + "Flat", v + "P", v + "N"]); }, [])).filter(function (nm) { return !H.vars[nm] || !H.vars[nm].length; });
         var firsts = {}; names.forEach(function (nm) { firsts[nm.charCodeAt(0)] = (firsts[nm.charCodeAt(0)] || []).concat([nm]); });
         var strs = {}, owner = {}, flags = null, found = {};
         names.forEach(function (nm) { strs[nm] = []; found[nm] = []; });
@@ -1181,6 +1184,18 @@
         H.vars.ModCameraOffset = []; H.vars.ModQCamera = []; H.vars.ModCameraTick = []; varKlass.vec3 = 0; cameraFollowing = false;
         note("ball pov: camera variables missing, rescanning");
         discoverHeap();
+    }
+    // Set the actual Unity mesh collider pose via the scene's native PlayMaker actions.
+    function moveRampCollider(slot, position, rotation) {
+        if (!(slot >= 0 && slot < RAMP_COLLIDER_COUNT)) return false;
+        var f = heap32(), u = heapU32(), pName = "ModRampPosition" + slot, qName = "ModQRamp" + slot;
+        var ps = H.vars[pName], qs = H.vars[qName];
+        if (!f || !u || !ps || !ps.length || !qs || !qs.length) return false;
+        function good(a, kind) { return !!varKlass[kind] && headerOk(a) && u[a >> 2] === varKlass[kind]; }
+        if (!ps.every(function (a) { return good(a, "vec3"); }) || !qs.every(function (a) { return good(a, "quat"); })) return false;
+        ps.forEach(function (a) { f.set(position, (a + 24) >> 2); });
+        writeQuatVar(qName, rotation);
+        return setState("ModRampCollider" + slot, "Move ramp collider");
     }
     function followCamera(frame) {
         // freecam owns the camera (holdFreecam): Ball POV must not rewrite the offset or re-enter the camera state
@@ -1673,6 +1688,7 @@
         isPlaying: function () { return gameRunning && !build && !restartSeq; },
         speed: function () { return Math.sqrt(ballVel[0] * ballVel[0] + ballVel[1] * ballVel[1] + ballVel[2] * ballVel[2]); },
         score: function () { var u = heapU32(), objs = H.vars.Score || []; if (!u || !objs.length) return null; var best = 0; for (var i = 0; i < objs.length; i++) { var v = u[(objs[i] + 24) >> 2] | 0; if (v > best) best = v; } return best; },
+        moveRampCollider: moveRampCollider,
         boost: startBoost,                     // boost(speedMul, upMul, maxMs, upMs): the super ramps' launch (TemplateData/ramps.js)
         boosting: function () { return !!boost; },
         addScore: function (n) {               // the game's own score counter (FsmInt "Score"): coins count like lane blocks
