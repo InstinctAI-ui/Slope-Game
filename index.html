@@ -14,11 +14,11 @@
     <script src="TemplateData/performance.js"></script>
     <script src="TemplateData/track-ground-meshes.js"></script>
     <script src="TemplateData/track-ground.js"></script>
-    <script src="TemplateData/coins.js?v=nether-biomes"></script>
+    <script src="TemplateData/coins.js?v=nether-menu"></script>
     <script src="TemplateData/ramps.js?v=nether"></script>
     <script src="TemplateData/julien.js"></script>
     <script src="TemplateData/nether.js?v=nether-closed-sides"></script>
-    <script src="TemplateData/mod.js?v=pace-nether-towers"></script>
+    <script src="TemplateData/mod.js?v=nether-menu"></script>
     <script src="TemplateData/UnityProgress.js"></script>
     <script src="TemplateData/unityloader41.js"></script>
     <style>
@@ -32,6 +32,10 @@
         #track-start-status { position: fixed; z-index: 12; left: 50%; bottom: max(20px, env(safe-area-inset-bottom));
             transform: translateX(-50%); max-width: 85vw; padding: 8px 12px; border-radius: 6px;
             background: #151515; color: #fff; font: 14px/1.4 system-ui, sans-serif; text-align: center; pointer-events: none; }
+        .ai-disclosure { display: none; position: fixed; z-index: 9; inset-inline: 12px; bottom: max(8px, env(safe-area-inset-bottom));
+            margin: 0; color: #b8b8b8; font: 12px/1.25 system-ui, sans-serif; text-align: center;
+            text-shadow: 0 1px 2px #000; pointer-events: none; }
+        .slope-title .ai-disclosure { display: block; }
         .touch-controls { display: none; }
         @media (any-pointer: coarse) {
             html { height: auto; min-height: 100%; overflow-x: hidden; overflow-y: auto; }
@@ -66,11 +70,11 @@
             .slope-menu .touch-controls { top: calc(100dvh - 102px); }
             .slope-menu .touch-controls button { visibility: hidden; }
             /* The title's swipe hint must not cover the Unity Play button in landscape. */
-            .slope-title .touch-controls { top: calc(100dvh - max(12px, env(safe-area-inset-bottom))); }
+            .slope-title .touch-controls { top: calc(100dvh - max(33px, env(safe-area-inset-bottom) + 25px)); }
             .slope-title .touch-scroll { pointer-events: none; }
             :fullscreen .touch-scroll { visibility: hidden; }
         }
-        @media (any-pointer: coarse) and (max-height: 340px) {
+        @media (any-pointer: coarse) and (max-height: 380px) {
             .slope-title .touch-scroll { visibility: hidden; }
         }
     </style>
@@ -104,6 +108,7 @@ Slope game itself is by Y8 Games / IDnet, not by this fork.
         <iframe id="dev-form" title="Password-protected Slope change request" src="about:blank" referrerpolicy="no-referrer"></iframe>
     </dialog>
 
+    <p class="ai-disclosure">Parts of this game have been coded using generative AI</p>
     <div id="track-start-status" role="status" hidden></div>
     <div class="touch-controls" role="group" aria-label="Touch controls">
         <button type="button" data-steer="ArrowLeft" aria-label="Steer left">&larr;</button>
