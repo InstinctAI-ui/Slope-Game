@@ -635,6 +635,7 @@
         if (on && paused && !(M && typeof M.resumeMainLoop === "function")) return freecam;
         freecam = on;
         if (on) {
+            povWritten = false; syncCrosshair(false);
             freecamCam = readCameraPose(); freecamCam.anchor = null; freecamCam.prevBall = null;
             if (paused) {
                 // leave the pause silently: Unity renders again, but the clock and audio stay frozen
@@ -726,7 +727,9 @@
         try { examineFrame(draws); } catch (e) { /* never break the game loop */ }
         try { syncBuilding(); } catch (e) { /* diagnostics only */ }
         try { stepAhead(); } catch (e) { /* never break the game loop */ }
-        try { stepTrack(gameRunning && !build && !restartSeq); } catch (e) { if (!trackDebug.err) { trackDebug.err = String(e); note("track error: " + e); } }
+        var playing = gameRunning && !build && !restartSeq, cameraFrame;
+        try { cameraFrame = stepTrack(playing); } catch (e) { if (!trackDebug.err) { trackDebug.err = String(e); note("track error: " + e); } }
+        try { stepCamera(gameRunning && !build && !restartSeq, cameraFrame); } catch (e) { syncCrosshair(false); }
         // freecam with the ball running: the game plays on, the camera pose written last (after the follow camera) wins;
         // the run ending or restarting leaves freecam
         if (freecam) {
@@ -1058,7 +1061,7 @@
     function resetTrackRun() {
         track = { jobs: [], sections: [], roll: 0, lastS: 0, lastL: 0, lastDir: 0, twistedUntil: -1e9, flatUntil: -1e9, lastSpawn: null, moving: false, stillFrames: 0, laps: 0, camQ: [0, 0, 0, 1], dApplied: [0, 0, 0], fallFrames: 0, lastPlanS: -1000 };
         note("track reset" + (twistQueue.length ? " (forced " + twistQueue[0] + ")" : ""));
-        ballPos = null; ballVel = [0, 0, 0]; cameraFollowing = false; writeFloatVar("ModCameraTick", 0);
+        ballPos = null; ballVel = [0, 0, 0]; cameraFollowing = false; povWritten = false; cameraMisses = 0; syncCrosshair(false);
         if (window.SlopeCoins) SlopeCoins.reset();   // a new run: the coins of the old course are gone with it
         writeSpawnRot(spawnQ(0)); writeQuatVar("ModQ1", spawnQ(0)); writeBlockChoice(0); writeRigQ([0, 0, 0, 1]); writeChaseLocal(0, 3.056, -1.207);
     }
@@ -1175,20 +1178,31 @@
         var f = heap32(), objs = H.vars[name]; if (!f || !objs) return;
         for (var i = 0; i < objs.length; i++) { var a = (objs[i] + 24) >> 2; f[a] = q[0]; f[a + 1] = q[1]; f[a + 2] = q[2]; f[a + 3] = q[3]; }
     }
-    // Ball POV after a (fast, cached) reload: the one scan can miss the camera variables, and nothing else rescans
-    // for them, so the POV silently did nothing. Check they are live objects and rescan for them when they are not.
+    var CAMERA_VARS = ["ModCameraOffset", "ModQCamera", "ModCameraTick"];
     function cameraVarsLive() {
-        var u = heapU32(), k = varKlass.vec3, o = H.vars.ModCameraOffset, q = H.vars.ModQCamera;
-        if (!u || !k || !o || !o.length || !q || !q.length) return false;
-        return o.every(function (a) { return headerOk(a) && u[a >> 2] === k; }) && q.every(headerOk);
+        var u = heapU32(), u16 = heapU16();
+        if (!u || !u16) return false;
+        return CAMERA_VARS.every(function (name) {
+            var klass = varKlass[varKind(name)], objs = H.vars[name];
+            return klass && objs && objs.length && objs.every(function (addr) {
+                if (!headerOk(addr) || u[addr >> 2] !== klass) return false;
+                var str = u[(addr + 12) >> 2];
+                if (!str || u[(str + 8) >> 2] !== name.length) return false;
+                for (var i = 0; i < name.length; i++) if (u16[((str + 12) >> 1) + i] !== name.charCodeAt(i)) return false;
+                return true;
+            });
+        });
     }
-    var cameraRescanAt = 0, cameraRescans = 0;
-    function checkCameraVars() {
-        if (!ballPov || discover || cameraVarsLive()) return;
-        var now = performance.now(); if (now < cameraRescanAt || cameraRescans >= 40) return;
-        cameraRescanAt = now + 3000; cameraRescans++;
-        H.vars.ModCameraOffset = []; H.vars.ModQCamera = []; H.vars.ModCameraTick = []; varKlass.vec3 = 0; cameraFollowing = false;
-        note("ball pov: camera variables missing, rescanning");
+    var cameraRescanAt = 0, cameraMisses = 0, povWritten = false;
+    function rescanCameraVars() {
+        // A cached load can discover the scene before its live camera objects exist. Also recover
+        // if the located variables stop receiving the native heartbeat after a restart.
+        if (discover) return;
+        var now = performance.now(); if (now < cameraRescanAt) return;
+        cameraRescanAt = now + 3000;
+        CAMERA_VARS.forEach(function (name) { H.vars[name] = []; });
+        cameraFollowing = povWritten = false; cameraMisses = 0;
+        note("ball pov: camera variables missing or inactive, rescanning");
         discoverHeap();
     }
     // Set the actual Unity mesh collider pose via the scene's native PlayMaker actions.
@@ -1203,20 +1217,32 @@
         writeQuatVar(qName, rotation);
         return setState("ModRampCollider" + slot, "Move ramp collider");
     }
-    function followCamera(frame) {
-        // freecam owns the camera (holdFreecam): Ball POV must not rewrite the offset or re-enter the camera state
-        // each frame, or the view snaps back to the ball between freecam's writes
-        if (freecam) return;
-        var f = heap32(), objects = H.vars.ModCameraOffset;
-        if (!f || !varKlass.vec3 || !objects || !objects.length || !(H.vars.ModQCamera && H.vars.ModQCamera.length)) return;
-        var pov = povCamera(frame);
+    function stepCamera(playing, frame) {
+        // Freecam owns its pose, even if the Ball POV setting is still on.
+        if (!playing || freecam || !(ballPov || cameraFollowing || frame)) {
+            povWritten = false; cameraMisses = 0;
+            syncCrosshair(false); return;
+        }
+        if (!cameraVarsLive()) {
+            if (ballPov) rescanCameraVars();
+            povWritten = false; syncCrosshair(false); return;
+        }
+        var heartbeat = fsmFloat("ModCameraTick") >= 0.5;
+        // Trust a heartbeat only if it followed a frame that actually wrote the POV pose.
+        syncCrosshair(!!(ballPov && povWritten && heartbeat));
+        if (!ballPov || heartbeat) cameraMisses = 0;
+        else if (++cameraMisses >= 8) { rescanCameraVars(); if (!cameraVarsLive()) return; }
+        frame = frame || [0, 0, 0, 1];
+        var f = heap32(), pov = ballPov ? povCamera(frame) : null;
         var offset = pov ? pov[0] : qrot(frame, CAMERA_OFFSET);
-        objects.forEach(function (a) { var i = (a + 24) >> 2; f[i] = offset[0]; f[i + 1] = offset[1]; f[i + 2] = offset[2]; });
+        H.vars.ModCameraOffset.forEach(function (a) { f.set(offset, (a + 24) >> 2); });
         writeQuatVar("ModQCamera", pov ? pov[1] : qmul(frame, CAMERA_ROTATION));
-        // Ball POV overrides the game's own camera: the mod's camera state is re-entered every frame, so no other
-        // camera state (menu, speed-up, restart) can take the view back while POV is on.
-        if (!cameraFollowing || pov || fsmFloat("ModCameraTick") < 0.5) setState("CameraDummy/Main Camera", "Mod follow roll");
-        writeFloatVar("ModCameraTick", 0); cameraFollowing = true;
+        // Re-enter every frame in first person so native camera events cannot take over.
+        var sent = cameraFollowing;
+        if (!sent || pov || !heartbeat) sent = setState("CameraDummy/Main Camera", "Mod follow roll");
+        writeFloatVar("ModCameraTick", 0);
+        cameraFollowing = sent;
+        povWritten = !!(pov && sent);
     }
     function writeFloatVar(name, v) { var f = heap32(), objs = H.vars[name]; if (!f || !objs) return; for (var i = 0; i < objs.length; i++) f[(objs[i] + 24) >> 2] = v; }
     function readGoVar(name) { var u = heapU32(), objs = H.vars[name]; return u && objs && objs.length ? u[(objs[0] + 24) >> 2] : 0; }   // FsmGameObject value: a reference at +24
@@ -1284,9 +1310,7 @@
     function stepTrack(playing) {
         stepBoost();                       // always: a boost left running while the track was not ready blocked every later launch
         applyEndOnFall();                  // always: the saved "End Game on Fall" setting must hold from the first run after a reload
-        if (playing) checkCameraVars();    // always: Ball POV must find its camera variables after a reload too
-        syncCrosshair(playing);
-        if (!trackReady()) { if (playing && (ballPov || cameraFollowing)) { povBallFallback(); followCamera([0, 0, 0, 1]); } return; }   // POV needs only the camera variables
+        if (!trackReady()) { if (playing) povBallFallback(); return; }
         if (playing) trackBall();
         var nowT = performance.now(); if (lastFrameT) frameDt = frameDt * 0.9 + Math.min(0.1, (nowT - lastFrameT) / 1000) * 0.1; lastFrameT = nowT;
         // Release one spawn step per frame during live play, including straight
@@ -1296,7 +1320,6 @@
         setSectionDelay(0);                                          // ...and the mod releases one step per frame (the step re-arms before any further update)
         if (playing) resolveRig();
         if (gravityMode === "off" || !playing || !track) {
-            if (playing && (cameraFollowing || (ballPov && ballPos))) followCamera([0, 0, 0, 1]);
             if (gravWritten) writeGravity(0, G0, 0);
             if (autopilot && playing && gravityMode === "off") { trackBall(); if (ballPos) { var wantS = ballPos[0] > 5.6 ? "ArrowLeft" : ballPos[0] < 4.4 ? "ArrowRight" : null; if (wantS !== autoKey) { if (autoKey) keyEvent("keyup", autoKey, autoKey === "ArrowLeft" ? 37 : 39); if (wantS) keyEvent("keydown", wantS, wantS === "ArrowLeft" ? 37 : 39); autoKey = wantS; } } }   // test: straight-lane autopilot
             if (track && gravityMode === "off") { writeSpawnRot(spawnQ(0)); writeQuatVar("ModQ1", spawnQ(0)); writeBlockChoice(0); writeRigQ([0, 0, 0, 1]); parkKillZone(!endOnFall); if (vlen(track.dApplied) > 0) { shiftSpawnBy(v3(track.dApplied, -1)); track.dApplied = [0, 0, 0]; } }
@@ -1321,10 +1344,10 @@
         // Native transform actions mark the camera dirty and run after physics.
         // Raw writes into the rig's stale local record never rolled the rendered view.
         track.camQ = fr.R.slice();
-        followCamera(fr.R);
         var deg = Math.round(rollAt(sb) * 180 / Math.PI), rolling = rollingAt(sb);
         var label = rolling ? "rolling " + deg + "°" : (deg % 360 === 0 ? "" : deg + "°");
         if (gravBadge && gravBadge.textContent !== label) { gravBadge.textContent = label; gravBadge.classList.toggle("on", !!label); }
+        return fr.R;
     }
     // The fall-out kill box hangs under the spawner; with the spawner rolled it would cut through the lane.
     // While a track mode runs it is parked far below (the free-fall watchdog restarts the run instead).
@@ -1378,10 +1401,9 @@
         if (m11 > m22) { s = 2 * Math.sqrt(1 + m11 - m00 - m22); return [(m01 + m10) / s, 0.25 * s, (m12 + m21) / s, (m02 - m20) / s]; }
         s = 2 * Math.sqrt(1 + m22 - m00 - m11); return [(m02 + m20) / s, (m12 + m21) / s, 0.25 * s, (m10 - m01) / s];
     }
-    function povCamera(frame) {               // [offset, rotation] for the follow camera, or null when off
-        if (!ballPov || !ballPos) return null;
+    function povCamera(frame) {               // Unity finds the ball; JS only needs velocity for the look direction
         var up = qrot(frame, N0), sp = Math.sqrt(ballVel[0] * ballVel[0] + ballVel[1] * ballVel[1] + ballVel[2] * ballVel[2]);
-        var ahead = sp > 2 ? [ballVel[0] / sp, ballVel[1] / sp, ballVel[2] / sp] : [FWD0[0], FWD0[1], FWD0[2]];
+        var ahead = ballPos && sp > 2 ? [ballVel[0] / sp, ballVel[1] / sp, ballVel[2] / sp] : [FWD0[0], FWD0[1], FWD0[2]];
         povDir = povDir ? [povDir[0] * 0.8 + ahead[0] * 0.2, povDir[1] * 0.8 + ahead[1] * 0.2, povDir[2] * 0.8 + ahead[2] * 0.2] : ahead;
         var d = vdot(povDir, up), fw = [povDir[0] - up[0] * d, povDir[1] - up[1] * d, povDir[2] - up[2] * d];
         var n = Math.sqrt(fw[0] * fw[0] + fw[1] * fw[1] + fw[2] * fw[2]);
@@ -1397,13 +1419,13 @@
         return [off, povLookQ(look, camUp)];
     }
     function setBallPov(on) {
-        ballPov = !!on; lsSet(KEY_POV, ballPov); povDir = null;
+        ballPov = !!on; lsSet(KEY_POV, ballPov); povDir = null; povWritten = false; cameraMisses = 0;
+        syncCrosshair(false);
         var el = document.getElementById("hud-pov"); if (el) el.checked = ballPov;
     }
-    // Ball POV crosshair: a Minecraft-style "+" in the middle of the screen, shown while POV is on during a run.
+    // Show the crosshair only while the native follow camera confirms a Ball POV frame.
     var crosshairEl = null, crosshairOn = false;
-    function syncCrosshair(playing) {
-        var want = !!(ballPov && playing);
+    function syncCrosshair(want) {
         if (want === crosshairOn) return;
         crosshairOn = want;
         if (!crosshairEl) {
