@@ -343,12 +343,13 @@
     }
     function onScene(h) {
         frame++;
-        var now = performance.now();
-        if (!tracking()) { drawnLast = 0; return; }
+        drawnLast = 0;
+        if (!tracking() || (window.SlopeMod && SlopeMod.inMenu && SlopeMod.inMenu())) return;
         // expire the pieces the game stopped drawing (passed, or despawned); a teleporting ball is a restart
         for (var k in pieces) if (frame - pieces[k].seen > EXPIRE_FRAMES) { if (TUNNELS[baseKind(pieces[k].kind)]) tunnelGen++; delete pieces[k]; pieceCount--; }
         if (ballPos && ballPrev && Math.hypot(ballPos[0] - ballPrev[0], ballPos[1] - ballPrev[1], ballPos[2] - ballPrev[2]) > 20) { var keep = ballPos; reset(); ballPos = keep; }
-        if (!enabled) { drawnLast = 0; return; }   // coins off: the pieces are still tracked for the super ramps
+        if (!enabled) return;   // coins off: the pieces are still tracked for the super ramps
+        var now = performance.now();
         var list = liveCoins(now);
         if (ballPos) {
             for (var i = 0; i < list.length; i++) {
@@ -358,9 +359,7 @@
             }
         }
         updateBadge();
-        drawnLast = 0;
         if (!list.length || !camVP) return;
-        if (window.SlopeMod && SlopeMod.overMenu && SlopeMod.overMenu()) return;   // the game-over screen stays empty
         loadMesh();
         if (!ensureResources(h)) return;
         var g = h.g, gl = h.gl;

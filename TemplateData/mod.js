@@ -829,7 +829,14 @@
         var draws = frameDraws; frameDraws = lastDraws; frameDraws.length = 0;
         if (!sceneSeen && gameReadyAt && draws.length >= 12) sceneSeen = true;   // Unity's splash draws a few quads; the menu scene draws many
         lastDraws = draws;
+        var wasTitleMenu = titleMenu;
         titleMenu = isTitleMenu(draws);
+        if (titleMenu && !wasTitleMenu) {
+            // Returning through the native Menu button does not restart the run.
+            if (nether) setNether(false);
+            else if (window.SlopeRamps) SlopeRamps.reset();
+            if (window.SlopeCoins) SlopeCoins.reset();
+        }
         titlePlayLabel = titleMenu ? titleDraws.findIndex(function (key, i) { return key === "24@0" && titleDraws[i - 1] === "54@0"; }) : -1;
         titleDraws.length = 0;
 
@@ -1902,6 +1909,7 @@
         log: function () { return debugLog.slice(); },
         frame: function () { return frameNo; },
         overMenu: function () { return overMenu; },   // on the game-over screen (OVER_UI_SIG)
+        inMenu: function () { return titleMenu || overMenu; },
         stats: function () { return { builds: builds, resetsSent: resetsSent, deaths: deaths, restarts: restarts, stuckRestarts: stuckRestarts, renderDistance: viewDist, aheadLeft: aheadLeft, building: !!build, restarting: !!restartSeq, running: gameRunning, phase: build ? build.phase : restartSeq ? restartSeq.phase : null, frame: frameNo, fps: perf.fps, frameMs: perf.frameMs, worstMs: perf.worstMs, worstGap: Math.round(worstGap), worstGapFrame: worstGapFrame, bigGaps: bigGaps.slice(), music: musicId, shaders: window.SlopeShaders ? SlopeShaders.stats() : null }; },
         setStack: setStackTarget,
         setLaps: function (n) { LAPS_PER_COURSE = n; },
