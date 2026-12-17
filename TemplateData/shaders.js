@@ -258,7 +258,7 @@
         // The Nether uses its own palette even when the user picked another light, track color or style.
         nether: [
             "void main() {",
-            "  vec3 c = texture2D(uTex, vUv).rgb; float d = depthAt(vUv);",
+            "  vec4 sampleColor = texture2D(uTex, vUv); vec3 c = sampleColor.rgb; float d = depthAt(vUv);",
             "  float mx = max(c.r, max(c.g, c.b)); float mn = min(c.r, min(c.g, c.b));",
             "  vec2 uv = vUv; float haze = fbm(uv * vec2(8.0, 5.0) + vec2(uTime * 0.045, 0.0));",
             "  vec3 sky = mix(vec3(0.11, 0.032, 0.058), vec3(0.46, 0.105, 0.078), (1.0 - smoothstep(0.38, 0.96, uv.y)) * (0.46 + haze * 0.54));",
@@ -273,11 +273,11 @@
             "  vec3 col = sky;",
             "  if (!(empty && mx < 0.04)) {",
             "    float lz = depth && !empty ? linZ(d) : 12.0;",
-            "    bool terrain = c.b > 0.77 && c.b < 0.98 && c.b > c.g + 0.11;",
+            "    float mark = sampleColor.a * 255.; bool terrain = uQ.x > .5 && !empty && mark > .6 && mark < 2.4;",
             "    if (terrain) {",
-            "      float lava = step(0.9, c.b);",
-            "      col = vec3(c.rg, mix(c.r * 0.4, c.g * 0.26, lava));",
-            "      col = mix(col, sky, smoothstep(35., 220., lz) * (0.78 - lava * 0.31));",
+            "      float glow = step(1.5, mark);",
+            "      col = c;",
+            "      col = mix(col, sky, smoothstep(52., 280., lz) * (0.65 - glow * 0.32));",
             "    } else {",
             "      col = mix(c * vec3(1.08, 0.49, 0.43), vec3(1., 0.31, 0.105), redLine);",
             "      col = mix(col, vec3(1., 0.075, 0.065), hazard);",
@@ -1374,7 +1374,7 @@
                 if (p.u.uTex) g.uniform1i(p.u.uTex, 0); if (p.u.uTex2) g.uniform1i(p.u.uTex2, 1); if (p.u.uTex3) g.uniform1i(p.u.uTex3, 2); if (p.u.uDepth) g.uniform1i(p.u.uDepth, 3);
                 if (p.u.uRes) g.uniform2f(p.u.uRes, ow, oh); if (p.u.uTexel) g.uniform2f(p.u.uTexel, 1 / src.w, 1 / src.h);
                 if (p.u.uTime) g.uniform1f(p.u.uTime, t); if (p.u.uHue) g.uniform1f(p.u.uHue, hue); if (p.u.uSpeed) g.uniform1f(p.u.uSpeed, speed); if (p.u.uAmount) g.uniform1f(p.u.uAmount, intensity); if (p.u.uReflSteps) g.uniform1f(p.u.uReflSteps, reflSteps); if (p.u.uTrack) g.uniform1f(p.u.uTrack, trackColor === "white" ? 1 : 0); if (p.u.uLine) g.uniform1f(p.u.uLine, lineDull); if (p.u.uCamPos) g.uniform3f(p.u.uCamPos, cam.pos[0], cam.pos[1], cam.pos[2]);
-                var P = pass.fs === "nether" && flight ? [1, flight.elapsed, flight.blend, flight.pov ? 1 : 0] : pass.p || [], Q = pass.q || [];
+                var P = pass.fs === "nether" && flight ? [1, flight.elapsed, flight.blend, flight.pov ? 1 : 0] : pass.p || [], Q = pass.fs === "nether" ? [wasRedirected ? 1 : 0] : pass.q || [];
                 if (p.u.uP) g.uniform4f(p.u.uP, P[0] || 0, P[1] || 0, P[2] || 0, P[3] || 0);
                 if (p.u.uQ) g.uniform4f(p.u.uQ, Q[0] || 0, Q[1] || 0, Q[2] || 0, Q[3] || 0);
                 if (p.u.uCam) g.uniform4f(p.u.uCam, cam.a, cam.b, cam.near, cam.far);
