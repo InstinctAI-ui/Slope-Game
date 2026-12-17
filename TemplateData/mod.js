@@ -1101,6 +1101,7 @@
     // ---- per-run track state -------------------------------------------------
     function resetTrackRun() {
         gravityMode = rollTrackReady() ? nextGravityMode : "off";
+        if (window.SlopeTrackGround) SlopeTrackGround.reset(gravityMode !== "off");
         track = { jobs: [], sections: [], roll: 0, lastS: 0, lastL: 0, lastDir: 0, twistedUntil: -1e9, flatUntil: -1e9, lastSpawn: null, moving: false, stillFrames: 0, laps: 0, camQ: [0, 0, 0, 1], dApplied: [0, 0, 0], fallFrames: 0, lastPlanS: -1000 };
         note("track reset" + (twistQueue.length ? " (forced " + twistQueue[0] + ")" : ""));
         if (gravityMode !== "off") planNextLap(0);
@@ -1381,13 +1382,18 @@
         stepAutopilot(sb, fr);
         // fell off: moving fast along the frame's "down" for a while (the kill box is parked)
         if (-vdot(ballVel, fr.n) > 70) { if (++track.fallFrames > 45 && endOnFall && !restartSeq && !build) { note("free fall at s=" + sb.toFixed(0) + ", restarting"); requestRestart(true); return; } } else track.fallFrames = 0;
+        // The section roll is a good camera/air frame, but it ignores banks built into the
+        // mesh and the small facets of a twist. Use the actual supporting collider's
+        // bank when grounded, rotating about the same downhill axis to preserve speed.
+        var ground = window.SlopeTrackGround && SlopeTrackGround.at(ballPos, fr.n);
+        var forceFrame = ground ? frameAxes(ground.bank) : fr;
         // --- force compensation: the game pushes along world y / z / x; the frame rotates those axes
         var zf = fsmFloat("zforce"), yf = fsmFloat("yforce"), sL = fsmFloat("SteerForceLeft"), sR = fsmFloat("SteerForceRight");
         var steer = (keysHeld.left ? sL : 0) + (keysHeld.right ? sR : 0);
-        var g = v3(fr.yh, G0);                                             // gravity itself, rotated into the frame
-        g = vadd(g, v3(vsub(fr.zh, [0, 0, 1]), zf / BALL_MASS));
-        g = vadd(g, v3(vsub(fr.yh, [0, 1, 0]), yf / BALL_MASS));
-        g = vadd(g, v3(vsub(fr.xh, [1, 0, 0]), steer / BALL_MASS));
+        var g = v3(forceFrame.yh, G0);                                             // gravity itself, rotated into the frame
+        g = vadd(g, v3(vsub(forceFrame.zh, [0, 0, 1]), zf / BALL_MASS));
+        g = vadd(g, v3(vsub(forceFrame.yh, [0, 1, 0]), yf / BALL_MASS));
+        g = vadd(g, v3(vsub(forceFrame.xh, [1, 0, 0]), steer / BALL_MASS));
         writeGravity(g[0], g[1], g[2]);
         // Native transform actions mark the camera dirty and run after physics.
         // Raw writes into the rig's stale local record never rolled the rendered view.
