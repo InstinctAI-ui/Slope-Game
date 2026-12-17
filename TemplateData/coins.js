@@ -112,6 +112,7 @@
 
     // ------------------------------------------------------------------ watching the game's draw calls
     var bufKind = (typeof WeakMap === "function") ? new WeakMap() : null;   // WebGLBuffer -> mesh name
+    var groundBuf = bufKind ? new WeakMap() : null;     // renderer fingerprint -> actual collider data, independent of coins
     var pieces = {}, pieceCount = 0, loose = [];       // key -> piece; loose: planted coins (debug)
     var TUNNELS = { tunnelArc: 56.6, tunnelArcLong: 84.8, tunnelRoof: 41, deathTunnel: 42.5 };   // kinds whose span hides lane-block coins
     var tunnelGen = 0, hiddenGen = -1;
@@ -133,7 +134,9 @@
                     var buf = state(this).ab; if (!buf) return r;
                     var u8 = data instanceof ArrayBuffer ? new Uint8Array(data) : new Uint8Array(data.buffer, data.byteOffset, data.byteLength);
                     if (srcOffset) { var el = data.BYTES_PER_ELEMENT || 1; u8 = u8.subarray(srcOffset * el, length ? (srcOffset + length) * el : undefined); }
-                    var kind = MESHES[u8.length + "/" + fnv(u8, 256)];
+                    var key = u8.length + "/" + fnv(u8, 256), kind = MESHES[key];
+                    var solid = window.SlopeGroundMeshIds && SlopeGroundMeshIds[key];
+                    if (solid) groundBuf.set(buf, solid); else groundBuf.delete(buf);
                     if (kind) bufKind.set(buf, kind); else if (bufKind.has(buf)) bufKind.delete(buf);
                 } catch (e) { errors++; }
             }
@@ -165,8 +168,16 @@
         P.uniformMatrix4fv = function (loc, transpose, v, srcOffset) { if (loc && !transpose && (loc.__coinO2W || loc.__coinVP)) note(loc, v, srcOffset); return oM4.apply(this, arguments); };
         function sawDraw(ctx) {
             var m = o2wLast; o2wLast = null;                  // the matrix uploaded for this draw, whatever it draws
-            if (!tracking() || !bufKind || !m) return;
-            var s = state(ctx), tab = attribTable(s), kind = null, buf;
+            if (!bufKind || !m) return;
+            var ground = window.SlopeTrackGround, sampleGround = ground && ground.active(), watchCoins = tracking();
+            if (!sampleGround && !watchCoins) return;
+            var s = state(ctx), tab = attribTable(s), kind = null, collider = null, buf;
+            if (sampleGround) {
+                for (var a in tab) { collider = groundBuf.get(tab[a]); if (collider) break; }
+                if (!collider && s.ab) collider = groundBuf.get(s.ab);
+                if (collider) ground.observe(collider, m);
+            }
+            if (!watchCoins) return;
             for (var a in tab) { buf = tab[a]; if (buf && (kind = bufKind.get(buf))) break; }   // the mesh is whichever attribute reads a known vertex buffer (position is not always attribute 0)
             if (!kind && s.ab) kind = bufKind.get(s.ab);
             if (!kind) return;
