@@ -179,7 +179,12 @@
 
     // Keep the original title and Play controls; hide the legacy account,
     // download, feedback and score controls in the compiled title menu.
-    var titleMenu = false, titleDraws = [], titlePlayLabel = -1;
+    var titleMenu = false, titleDraws = [], titleStart = -1, titlePlayLabel = -1;
+    var TITLE_UI_SIGS = [
+        [30, 54, 54, 48, 6, 30, 54, 30, 54, 24, 54, 42, 54, 66, 54, 48],
+        [30, 54, 48, 6, 54, 30, 54, 30, 54, 24, 54, 42, 54, 66, 54, 48]  // narrow portrait layout
+    ];
+    var TITLE_PLAY_LABEL = 9;  // Play box and label are draws 8 and 9 of this sequence.
     var overMenu = false, frameUi = [], uiOrd = 0, OVER_UI_SIG = [54, 6, 54, 66, 54, 30, 54, 24];
     function isOverMenu(ui) {
         if (gameRunning || ui.length < OVER_UI_SIG.length) return false;
@@ -199,7 +204,7 @@
                 frameUi.push(count);
                 if (overMenu && (ord === 2 || ord === 3 || ord >= 8)) return;
             }
-            if (titleMenu && !(draw === 0 && count === 30) &&
+            if (titleMenu && !(draw === titleStart && count === 30) &&
                 !(titlePlayLabel > 0 && (draw === titlePlayLabel - 1 || draw === titlePlayLabel))) return;
             return origDE.apply(this, arguments);
         };
@@ -830,14 +835,16 @@
         if (!sceneSeen && gameReadyAt && draws.length >= 12) sceneSeen = true;   // Unity's splash draws a few quads; the menu scene draws many
         lastDraws = draws;
         var wasTitleMenu = titleMenu;
-        titleMenu = isTitleMenu(draws);
+        titleStart = findTitleStart();
+        titleMenu = titleStart >= 0 || isCleanTitle(draws);
         if (titleMenu && !wasTitleMenu) {
             // Returning through the native Menu button does not restart the run.
             if (nether) setNether(false);
             else if (window.SlopeRamps) SlopeRamps.reset();
             if (window.SlopeCoins) SlopeCoins.reset();
         }
-        titlePlayLabel = titleMenu ? titleDraws.findIndex(function (key, i) { return key === "24@0" && titleDraws[i - 1] === "54@0"; }) : -1;
+        titlePlayLabel = titleStart >= 0 ? titleStart + TITLE_PLAY_LABEL : titleMenu ? titleDraws.findIndex(function (key, i) { return key === "24@0" && titleDraws[i - 1] === "54@0"; }) : -1;
+        if (titleMenu && titleStart < 0) titleStart = 0;
         titleDraws.length = 0;
 
         overMenu = isOverMenu(frameUi); frameUi = []; uiOrd = 0;
@@ -1897,10 +1904,26 @@
         if (root.requestFullscreen) root.requestFullscreen().catch(function () { /* denied */ });
     }
 
-    function isTitleMenu(d) {
-        if (gameRunning || !d.length || d.length >= 40) return false;
-        for (var i = 0; i < d.length; i++) if (d[i] > 300) return false;
-        return d.indexOf(42) >= 0 && d.indexOf(48) >= 0;
+    function isCleanTitle(draws) {
+        // Some viewport sizes emit a different UI sequence with no world draws.
+        if (gameRunning || !draws.length || draws.length >= 40) return false;
+        for (var i = 0; i < draws.length; i++) if (draws[i] > 300) return false;
+        return draws.indexOf(42) >= 0 && draws.indexOf(48) >= 0;
+    }
+    function findTitleStart() {
+        // Unity can still draw world geometry before the title UI (for example,
+        // 2304 indices and a 4-vertex pass on return from the Nether). Match
+        // the contiguous title UI itself rather than requiring an empty world.
+        if (gameRunning) return -1;
+        for (var k = 0; k < TITLE_UI_SIGS.length; k++) {
+            var sig = TITLE_UI_SIGS[k];
+            for (var i = 0; i <= titleDraws.length - sig.length; i++) {
+                var j = 0;
+                while (j < sig.length && titleDraws[i + j].indexOf(sig[j] + "@") === 0) j++;
+                if (j === sig.length) return i;
+            }
+        }
+        return -1;
     }
     window.SlopeMod = {
         blockedCount: function () { return blockedCount; },
