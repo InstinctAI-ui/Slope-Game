@@ -214,8 +214,13 @@
         window.addEventListener(type, function (event) {
             var el = event.target;
             if ((!titleMenu && !overMenu) || !el || el.tagName !== "CANVAS") return;
-            var r = el.getBoundingClientRect(), x = (event.clientX - r.left) / r.width, y = (event.clientY - r.top) / r.height;
-            var kept = titleMenu ? x >= .32 && x <= .68 && y >= .39 && y <= .49 :
+            var r = el.getBoundingClientRect(), x = (event.clientX - r.left) / r.width;
+            var yPx = event.clientY - r.top, y = yPx / r.height;
+            // Unity anchors the Play box to 25% of the menu height, then adds
+            // a fixed pixel offset. A fixed percentage gate clipped the lower
+            // half on desktop and blocked the whole button in wide viewports.
+            var playTop = r.height * .25 + 125;
+            var kept = titleMenu ? x >= .32 && x <= .68 && yPx >= playTop - 2 && yPx <= playTop + 76 :
                 ((x <= .24 || (x >= .31 && x <= .69)) && y >= .86) || (x >= .78 && y <= .10);
             if (!kept) { event.preventDefault(); event.stopImmediatePropagation(); }
         }, true);
@@ -716,6 +721,7 @@
 
         overMenu = isOverMenu(frameUi); frameUi = []; uiOrd = 0;
         document.documentElement.classList.toggle("slope-menu", titleMenu || overMenu);
+        document.documentElement.classList.toggle("slope-title", titleMenu);
         if (freecam && fcFrozen) { try { holdFreecam(); } catch (e) { /* never break the game loop */ } requestAnimationFrame(frameLoop); return; }
         try { examineFrame(draws); } catch (e) { /* never break the game loop */ }
         try { syncBuilding(); } catch (e) { /* diagnostics only */ }
