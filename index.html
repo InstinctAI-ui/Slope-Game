@@ -2,7 +2,7 @@
 <html lang="en">
 <head>
     <meta charset="utf-8">
-    <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
     <meta name="theme-color" content="#231F20">
     <title>Slope</title>
     <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='6' fill='%23231F20'/%3E%3Ccircle cx='16' cy='16' r='9' fill='%2300e676'/%3E%3C/svg%3E">
@@ -17,7 +17,101 @@
     <script src="TemplateData/mod.js"></script>
     <script src="TemplateData/leaderboard.js"></script>
     <script src="TemplateData/UnityProgress.js"></script>
+    <script>
+        // Only opens a local draft in a messaging app. Nothing is sent by this page.
+        (function () {
+            var typed = "", last = 0, word = "devmode";
+            function dialog() { return document.getElementById("dev-request"); }
+            ["keydown", "keyup", "keypress"].forEach(function (type) {
+                window.addEventListener(type, function (event) {
+                    var panel = dialog(), target = event.target;
+                    if (panel && panel.open) {
+                        event.stopImmediatePropagation();
+                        if (type === "keydown" && event.key === "Escape") { event.preventDefault(); panel.close(); }
+                        return;
+                    }
+                    if (type !== "keydown" || !panel || event.repeat || event.ctrlKey || event.altKey || event.metaKey ||
+                        (target && target.closest && target.closest("input,textarea,select,[contenteditable],dialog"))) return;
+                    if (!event.key || event.key.length !== 1) { typed = ""; return; }
+                    var now = Date.now();
+                    if (now - last > 1800) typed = "";
+                    last = now;
+                    typed = (typed + event.key.toLowerCase()).slice(-word.length);
+                    if (typed === word) { typed = ""; event.preventDefault(); event.stopImmediatePropagation(); panel.showModal(); }
+                }, true);
+            });
+            document.addEventListener("DOMContentLoaded", function () {
+                var panel = dialog(), details = document.getElementById("dev-details"), status = document.getElementById("dev-status");
+                function draft() {
+                    var request = details.value.trim();
+                    if (!request) { status.textContent = "Describe the change first."; details.focus(); return ""; }
+                    return "Slope Game mod request:\n" + request;
+                }
+                document.getElementById("dev-messages").addEventListener("click", function () {
+                    var body = draft();
+                    if (body) {
+                        var ios = /iPad|iPhone|iPod/.test(navigator.userAgent) || (navigator.platform === "MacIntel" && navigator.maxTouchPoints > 1);
+                        location.href = "sms:+16282900527" + (ios ? "&" : "?") + "body=" + encodeURIComponent(body);
+                    }
+                });
+                document.getElementById("dev-email").addEventListener("click", function () {
+                    var body = draft();
+                    if (body) location.href = "mailto:n3en8q@mail.instinct.com?subject=Slope%20Game%20mod%20request&body=" + encodeURIComponent(body);
+                });
+                document.getElementById("dev-copy").addEventListener("click", async function () {
+                    var body = draft();
+                    if (!body) return;
+                    try { await navigator.clipboard.writeText(body); status.textContent = "Copied. Paste it into your Instinct chat."; }
+                    catch (e) { status.textContent = "Copy the request text and paste it into your Instinct chat."; details.select(); }
+                });
+                document.getElementById("dev-close").addEventListener("click", function () { panel.close(); });
+                panel.addEventListener("close", function () { status.textContent = ""; });
+            });
+        })();
+    </script>
     <script src="TemplateData/unityloader41.js"></script>
+    <style>
+        .dev-request { width: min(460px, calc(100% - 24px)); box-sizing: border-box; padding: 20px; color: #fff; background: #171e1b; border: 1px solid #64dc95; border-radius: 14px; }
+        .dev-request::backdrop { background: rgba(0, 0, 0, .65); }
+        .dev-request textarea { box-sizing: border-box; width: 100%; margin: 8px 0 12px; padding: 8px; font: inherit; color: #fff; background: #2a332e; border: 1px solid #94a39b; border-radius: 6px; }
+        .dev-request menu { display: flex; flex-wrap: wrap; gap: 8px; padding: 0; }
+        .dev-request menu button { min-height: 40px; }
+        .dev-request #dev-status { min-height: 1em; margin-bottom: 0; }
+
+        .touch-controls { display: none; }
+        @media (any-pointer: coarse) {
+            html { height: auto; min-height: 100%; overflow-x: hidden; overflow-y: auto; }
+            body { height: auto; min-height: calc(100vh + 200px); overflow-x: clip; }
+            .webgl-content, #gameContainer, #gameContainer > canvas { touch-action: pan-y; }
+            .webgl-content { inset: 0 auto auto 0; width: 100vw; height: 100dvh; overflow: clip; }
+            .hud { box-sizing: border-box; width: 100vw; right: auto; }
+            .hud-hint, .hud-sep { display: none; }
+            .touch-controls {
+                position: fixed; z-index: 14;
+                left: 0; width: 100vw; box-sizing: border-box; padding-left: max(12px, env(safe-area-inset-left));
+                right: auto; padding-right: max(12px, env(safe-area-inset-right));
+                top: calc(100dvh - max(12px, env(safe-area-inset-bottom))); bottom: auto; transform: translateY(-100%);
+                display: flex; justify-content: space-between; align-items: end;
+                gap: 12px; pointer-events: none; user-select: none;
+            }
+            .touch-controls button, .touch-scroll {
+                min-height: 48px; border-radius: 12px; pointer-events: auto;
+            }
+            .touch-controls button {
+                min-width: 62px; border: 1px solid #b9fbcf;
+                background: rgba(20, 30, 26, .85); color: #fff;
+                font: 700 26px/1 system-ui, sans-serif; touch-action: none;
+                -webkit-touch-callout: none;
+            }
+            .touch-controls button.pressed { background: #007a3d; }
+            .touch-scroll {
+                display: grid; place-items: center; text-align: center;
+                padding: 0 10px; background: rgba(20, 30, 26, .8); color: #fff;
+                font: 12px/1.2 system-ui, sans-serif; touch-action: pan-y;
+            }
+            :fullscreen .touch-scroll { visibility: hidden; }
+        }
+    </style>
 </head>
 
 <!--
@@ -37,6 +131,26 @@ Slope game itself is by Y8 Games / IDnet, not by this fork.
 <body>
     <div class="webgl-content">
         <div id="gameContainer"></div>
+    </div>
+
+    <dialog id="dev-request" class="dev-request" aria-labelledby="dev-title">
+        <h2 id="dev-title">Request a Slope change</h2>
+        <p>Write what you want changed. Review the draft in Messages or email before you send it. This page never sends it for you.</p>
+        <label for="dev-details">What should change?</label>
+        <textarea id="dev-details" rows="4" maxlength="1000" autofocus></textarea>
+        <menu>
+            <button type="button" id="dev-messages">Open Messages</button>
+            <button type="button" id="dev-email">Open email</button>
+            <button type="button" id="dev-copy">Copy for Instinct chat</button>
+            <button type="button" id="dev-close">Close</button>
+        </menu>
+        <p id="dev-status" role="status"></p>
+    </dialog>
+
+    <div class="touch-controls" role="group" aria-label="Touch controls">
+        <button type="button" data-steer="ArrowLeft" aria-label="Steer left">&larr;</button>
+        <div class="touch-scroll">Swipe up here to hide browser bars</div>
+        <button type="button" data-steer="ArrowRight" aria-label="Steer right">&rarr;</button>
     </div>
 
     <div id="hud" class="hud">
@@ -105,6 +219,36 @@ Slope game itself is by Y8 Games / IDnet, not by this fork.
         });
         SlopePerformance.attach(gameInstance.Module.canvas);
         SlopeMod.init(gameInstance);
+        // Translate touch steering to the same key events Unity already uses.
+        (function () {
+            var releases = [];
+            document.querySelectorAll(".touch-controls button").forEach(function (button) {
+                var key = button.dataset.steer, held = new Set();
+                button.addEventListener("pointerdown", function (e) {
+                    if (e.button !== 0) return;
+                    e.preventDefault();
+                    button.setPointerCapture(e.pointerId);
+                    if (!held.size) SlopeMod.key("keydown", key);
+                    held.add(e.pointerId);
+                    button.classList.add("pressed");
+                });
+                function release(e) {
+                    if (e) { if (!held.delete(e.pointerId)) return; }
+                    else { if (!held.size) return; held.clear(); }
+                    if (!held.size) {
+                        SlopeMod.key("keyup", key);
+                        button.classList.remove("pressed");
+                    }
+                }
+                ["pointerup", "pointercancel", "lostpointercapture"].forEach(function (event) {
+                    button.addEventListener(event, release);
+                });
+                releases.push(function () { release(); });
+            });
+            function reset() { releases.forEach(function (release) { release(); }); }
+            window.addEventListener("blur", reset);
+            document.addEventListener("visibilitychange", function () { if (document.hidden) reset(); });
+        })();
     </script>
 </body>
 </html>
