@@ -17,6 +17,8 @@ concurrency:
 jobs:
   deploy:
     runs-on: ubuntu-latest
+    env:
+      PAGES_ARTIFACT: github-pages-${{ github.run_attempt }}
     environment:
       name: github-pages
       url: ${{ steps.deployment.outputs.page_url }}
@@ -29,7 +31,32 @@ jobs:
           cp index.html .nojekyll _site/
           cp -R Build TemplateData _site/
       - uses: actions/upload-pages-artifact@v4
+        id: artifact
         with:
+          name: ${{ env.PAGES_ARTIFACT }}
           path: _site
+      - name: Wait for the uploaded artifact to appear in the public Actions API
+        env:
+          ARTIFACT_ID: ${{ steps.artifact.outputs.artifact_id }}
+        run: |
+          set -euo pipefail
+          if [[ ! "$ARTIFACT_ID" =~ ^[0-9]+$ ]]; then
+            echo 'Pages upload did not return an artifact ID.' >&2
+            exit 1
+          fi
+          api="$GITHUB_API_URL/repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/artifacts?name=$PAGES_ARTIFACT"
+          for pause in 0 3 5 8 12 20 25 30; do
+            sleep "$pause"
+            if curl --fail --silent --show-error --max-time 8 -H 'Cache-Control: no-cache' "$api" | jq -e \
+              --arg name "$PAGES_ARTIFACT" --argjson id "$ARTIFACT_ID" \
+              '.total_count == 1 and (.artifacts[0] | .id == $id and .name == $name and .expired == false)'; then
+              echo "Pages artifact $ARTIFACT_ID is ready."
+              exit 0
+            fi
+          done
+          echo "Pages artifact $ARTIFACT_ID was not listed after upload." >&2
+          exit 1
       - uses: actions/deploy-pages@v4
         id: deployment
+        with:
+          artifact_name: ${{ env.PAGES_ARTIFACT }}
