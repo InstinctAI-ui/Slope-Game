@@ -52,8 +52,9 @@ with sync_playwright() as p:
             page.keyboard.press('r'); restart_at=time.time()
         page.wait_for_timeout(100)
     assert maximum >= 20 and count >= 20, (maximum,count)
-    # Switching back to straight must also restore the original view orientation.
-    page.evaluate("SlopeMod.setGravity('off')")
+    # The mode applies to the next run; straight then restores the original orientation.
+    page.evaluate("SlopeMod.setGravity('off'); SlopeMod.restart()")
+    page.wait_for_function("SlopeMod.isPlaying() && SlopeMod.track().mode === 'off'", timeout=12000)
     page.wait_for_timeout(300)
     right = page.evaluate('SlopeShaders.camera().right')
     assert right[0] > .99 and abs(right[1]) < .01 and abs(right[2]) < .01, right
