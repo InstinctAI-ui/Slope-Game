@@ -24,10 +24,7 @@
  *    the style, session timer, Courses / Style / Music / Track controls,
  *    auto-hide while playing.
  *
- * 5. Dev mode: typing "devmode" opens a password-locked box that asks Claude Code
- *    (via edit-server/) to change this mod; see edit-server/README.md.
- *
- * 6. Track shaping (Curves / Turns): the course itself bends, built by
+ * 5. Track shaping (Curves / Turns): the course itself bends, built by
  *    rotating the spawn point; camera, forces and gravity follow (WASM heap).
  */
 (function () {
@@ -1433,22 +1430,18 @@
     ["keydown", "keypress", "keyup"].forEach(function (type) {
         window.addEventListener(type, function (e) {
             var t = e.target;
-            if (!t || !t.closest || !t.closest("#hud, #edit-panel, .lb-root")) return;   // the HUD, the dev-mode panel and the leaderboard's name field
+            if (!t || !t.closest || !t.closest("#hud, .lb-root")) return;   // the HUD and the leaderboard's name field
             // Returning focus to the closed menu button must still allow play.
             if (t.id === "mod-menu-button" && !(modMenu && modMenu.open) && /^(ArrowLeft|ArrowRight|[aAdDqQrRfFvVlL])$/.test(e.key)) return;
             e.stopImmediatePropagation();
             if (type !== "keydown") return;
             // The shield also stops events reaching target/document listeners, so handle
-            // editor shortcuts here before returning control to the browser.
+            // menu shortcuts here before returning control to the browser.
             if (t.closest(".lb-root")) {              // the leaderboard's name field: Enter or Escape leaves it (its own listeners never see keys through this shield)
                 if (e.key === "Enter" || e.key === "Escape") { e.preventDefault(); t.blur(); }
                 return;
             }
-            if (t.closest("#edit-panel")) {
-                if (e.key === "Escape") { e.preventDefault(); closePanel(); }
-                else if (e.key === "Enter" && t === passBox) { e.preventDefault(); unlock(); }
-                else if (e.key === "Enter" && t === editBox && (e.ctrlKey || e.metaKey)) { e.preventDefault(); if (!editSend.disabled) submitEdit(); }
-            } else if (e.key === "Escape" && modMenu && modMenu.open) { e.preventDefault(); modMenu.close(); }
+            if (e.key === "Escape" && modMenu && modMenu.open) { e.preventDefault(); modMenu.close(); }
             else if (e.key === "Escape" || (e.key === "Enter" && t.tagName !== "BUTTON" && t.type !== "checkbox")) { e.preventDefault(); t.blur(); }
         }, true);
     });
@@ -1634,127 +1627,6 @@
         if (root.requestFullscreen) root.requestFullscreen().catch(function () { /* denied */ });
     }
 
-    // ======================================================================
-    // 5. Dev mode: type "devmode" to open a password-locked box that sends a request
-    //    to the slope-edit service (edit-server/), which runs Claude Code on a
-    //    sandboxed clone and publishes the change for everyone.
-    // ======================================================================
-    var EDIT_API = (window.SLOPE_EDIT_API || "").replace(/\/+$/, "");
-    var MAGIC = "devmode";
-    var typed = "";
-    var panel = null, editBox = null, editSend = null, editStatus = null, editLog = null, editBudget = null, passRow = null, passBox = null, passBtn = null, editRow = null;
-    var editJob = null, editPoll = null;
-    var DEV_TOKEN_KEY = "slope-dev.token";
-    function devToken() { try { return sessionStorage.getItem(DEV_TOKEN_KEY) || ""; } catch (e) { return ""; } }
-    function setDevToken(t) { try { if (t) sessionStorage.setItem(DEV_TOKEN_KEY, t); else sessionStorage.removeItem(DEV_TOKEN_KEY); } catch (e) {} }
-
-    function api(pathname, opts) {
-        if (!EDIT_API) return Promise.reject(new Error("Dev mode is not connected on this page."));
-        opts = Object.assign({ cache: "no-store" }, opts || {});
-        var h = Object.assign({}, opts.headers || {}); var t = devToken(); if (t) h["Authorization"] = "Bearer " + t; opts.headers = h;
-        return fetch(EDIT_API + pathname, opts).then(function (r) {
-            return r.json().then(function (j) {
-                if (r.status === 401) { setDevToken(""); showLocked(); }
-                if (!r.ok) throw new Error(j.error || ("HTTP " + r.status)); return j;
-            });
-        });
-    }
-    function fmtTok(n) { return n >= 1000 ? (Math.round(n / 100) / 10) + "k" : String(n); }
-    function refreshBudget() {
-        if (!editBudget) return;
-        api("/api/status").then(function (st) {
-            if (st.locked) { showLocked(); return; }
-            editBudget.textContent = [st.queue ? st.queue + " waiting" : "", st.running ? "one running" : ""].filter(Boolean).join(" · ");
-            showUnlocked();
-        }).catch(function (e) { editBudget.textContent = e.message; });
-    }
-    function showLocked() { if (!panel) return; passRow.style.display = ""; editRow.style.display = "none"; editBox.style.display = "none"; editLog.style.display = "none"; editStatus.textContent = ""; setTimeout(function () { passBox.focus(); }, 50); }
-    function showUnlocked() { if (!panel) return; passRow.style.display = "none"; editRow.style.display = ""; editBox.style.display = ""; editLog.style.display = ""; }
-    function buildPanel() {
-        if (panel) return panel;
-        panel = document.createElement("div");
-        panel.id = "edit-panel";
-        panel.className = "edit-panel";
-        panel.innerHTML =
-            '<div class="edit-head"><span class="edit-title">Dev mode · edit this game with Claude Code</span>' +
-            '<button type="button" class="edit-close" title="Close (Esc)">×</button></div>' +
-            '<p class="edit-hint">Describe a change to the page (visuals, styles, HUD, rules…). Claude Code edits the game files in a sandbox on the owner\'s server, the result is checked, the current version is frozen in the Version list, and the new one is published for everyone.</p>' +
-            '<div class="edit-row edit-pass"><input type="password" class="edit-passbox" placeholder="dev-mode password" autocomplete="off"><button type="button" class="edit-unlock hud-btn">Unlock</button></div>' +
-            '<textarea class="edit-box" rows="3" maxlength="1200" placeholder="e.g. make the ball leave a short glowing trail"></textarea>' +
-            '<div class="edit-row edit-send-row"><button type="button" class="edit-send hud-btn">Send to Claude</button><span class="edit-status"></span></div>' +
-            '<pre class="edit-log"></pre>' +
-            '<div class="edit-budget"></div>';
-        document.body.appendChild(panel);
-        editBox = panel.querySelector(".edit-box"); editSend = panel.querySelector(".edit-send"); editRow = panel.querySelector(".edit-send-row");
-        editStatus = panel.querySelector(".edit-status"); editLog = panel.querySelector(".edit-log"); editBudget = panel.querySelector(".edit-budget");
-        passRow = panel.querySelector(".edit-pass"); passBox = panel.querySelector(".edit-passbox"); passBtn = panel.querySelector(".edit-unlock");
-        panel.querySelector(".edit-close").addEventListener("click", closePanel);
-        editSend.addEventListener("click", submitEdit);
-        passBtn.addEventListener("click", unlock);
-        return panel;
-    }
-    function unlock() {
-        var pw = passBox.value || ""; if (!pw) return;
-        passBtn.disabled = true; editStatus.textContent = "Checking…";
-        api("/api/login", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ password: pw }) })
-            .then(function (r) { setDevToken(r.token); passBox.value = ""; editStatus.textContent = ""; showUnlocked(); refreshBudget(); setTimeout(function () { editBox.focus(); }, 50); })
-            .catch(function (e) { editStatus.textContent = e.message; })
-            .then(function () { passBtn.disabled = false; });
-    }
-    function openPanel() {
-        buildPanel(); panel.classList.add("open"); showHud();
-        if (!EDIT_API) { editStatus.textContent = "Dev mode is not connected on this page (no SLOPE_EDIT_API)."; editSend.disabled = true; passBtn.disabled = true; return; }
-        if (devToken()) refreshBudget(); else showLocked();
-    }
-    function closePanel() { if (panel) panel.classList.remove("open"); if (editBox) editBox.blur(); if (passBox) passBox.blur(); }
-    // Comparable text: markdown marks, ellipses and whitespace ignored (the summary is one line, may be cut short and
-    // formatted differently from the reply in the log).
-    function flatText(t) { return String(t || "").replace(/[*_`#>]/g, "").replace(/(…|\.\.\.)\s*$/, "").replace(/\s+/g, " ").trim(); }
-    function dedupeLog(log) {              // the reply can reach the log twice (streamed, then as the result): keep its first copy
-        var blocks = (log || []).join("\n").split(/\n\s*\n/), kept = [], seen = "";
-        for (var i = 0; i < blocks.length; i++) {
-            var f = flatText(blocks[i]);
-            if (f.length >= 40 && seen.indexOf(f) >= 0) continue;
-            kept.push(blocks[i]); seen += " " + f;
-        }
-        return kept.join("\n\n").split("\n");
-    }
-    function logWithSummary(job) {         // the final reply is often already in the log: add the summary only when it is not
-        var log = dedupeLog(job.log), s = flatText(job.summary).slice(0, 80);
-        return s && flatText(log.join(" ")).indexOf(s) < 0 ? log.concat(["", job.summary]) : log;
-    }
-    function setLog(lines) { editLog.textContent = dedupeLog(lines).join("\n"); editLog.scrollTop = editLog.scrollHeight; }
-    function submitEdit() {
-        var prompt = (editBox.value || "").trim();
-        if (prompt.length < 4) { editStatus.textContent = "Say what you want changed."; return; }
-        editSend.disabled = true; editStatus.textContent = "Sending…"; setLog([]);
-        api("/api/edit", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ prompt: prompt }) })
-            .then(function (job) { editJob = job.id; editStatus.textContent = job.position > 1 ? "Queued (" + job.position + " ahead)" : "Working…"; pollJob(); })
-            .catch(function (e) { editStatus.textContent = e.message; editSend.disabled = false; });
-    }
-    function pollJob() {
-        clearTimeout(editPoll);
-        api("/api/job/" + editJob).then(function (job) {
-            setLog(job.log);
-            if (job.state === "queued") editStatus.textContent = "Queued" + (job.position > 1 ? " (" + (job.position - 1) + " ahead)" : "") + "…";
-            else if (job.state === "running") editStatus.textContent = "Claude is working…";
-            else if (job.state === "done") { editStatus.textContent = "Published " + (job.commit || "") + " (" + fmtTok(job.tokens) + " tokens" + (job.version ? ", previous version kept as " + job.version : "") + "). Live in about a minute; reload to see it."; if (job.summary) setLog(logWithSummary(job)); }
-            else if (job.state === "answered") editStatus.textContent = "Answered, nothing changed (" + fmtTok(job.tokens) + " tokens).";
-            else if (job.state === "failed") { editStatus.textContent = "Not applied."; if (job.summary) setLog(logWithSummary(job)); }
-            if (job.state === "done" || job.state === "answered" || job.state === "failed") { editSend.disabled = false; refreshBudget(); return; }
-            editPoll = setTimeout(pollJob, 2000);
-        }).catch(function (e) { editStatus.textContent = e.message; editSend.disabled = false; });
-    }
-    document.addEventListener("keydown", function (e) {
-        if (e.key === "Escape" && panel && panel.classList.contains("open")) { closePanel(); return; }
-        var t = e.target;
-        if (t && (t.tagName === "INPUT" || t.tagName === "TEXTAREA" || t.tagName === "SELECT")) return;
-        if (e.key && e.key.length === 1) {
-            typed = (typed + e.key.toLowerCase()).slice(-MAGIC.length);
-            if (typed === MAGIC) { typed = ""; openPanel(); }
-        }
-    }, true);
-
     // Leaderboard on the menus after a run. leaderboard.js shows its title-menu box only before the
     // first run and opens the board over the id.net panel at game over. The two menus are told apart
     // by their draw calls (UI text, 6 indices per glyph; both draw under 40 calls, only the title
@@ -1854,7 +1726,6 @@
         drawCounts: function () { return lastDraws.slice(); },   // test: index/vertex counts of the last frame's draw calls
         heapVars: function () { return H.vars; },   // test: the variable objects per FSM variable name
         varKlass: function () { return varKlass; },
-        openEditor: openPanel,
         init: function (gameInstance) {
             game = gameInstance;
             hud = document.getElementById("hud");
@@ -1910,7 +1781,7 @@
             });
             document.addEventListener("keydown", function (e) {
                 var ae = document.activeElement;
-                if (ae && (ae.tagName === "INPUT" || ae.tagName === "SELECT" || ae.tagName === "TEXTAREA" || (ae.closest && ae.closest("#edit-panel")))) return;
+                if (ae && (ae.tagName === "INPUT" || ae.tagName === "SELECT" || ae.tagName === "TEXTAREA")) return;
                 if (e.ctrlKey || e.metaKey || e.altKey) return;
                 // "freecam" starts with F (fullscreen) and R (restart): R right after F does not restart, and the
                 // fullscreen toggle from that F is undone when the word completes
