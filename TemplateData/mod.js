@@ -857,7 +857,7 @@
     var RAMP_COLLIDER_COUNT = 4;  // matches tools/patch_ramp_colliders.py
     var rampColliderNames = [];
     for (var rc = 0; rc < RAMP_COLLIDER_COUNT; rc++) rampColliderNames.push("ModRampPosition" + rc, "ModQRamp" + rc);
-    function varKind(nm) { return /^(?:ModCamera(?:Offset|Position)|ModRampPosition[0-3])$/.test(nm) ? "vec3" : /^ModQ/.test(nm) ? "quat" : /^Mod(Block|Building|Tw)/.test(nm) ? "go" : /^(Score|SpeedUpCount)$/.test(nm) ? "int" : "float"; }
+    function varKind(nm) { return /^(?:ModCamera(?:Offset|Position)|ModRampPosition[0-3])$/.test(nm) ? "vec3" : /^ModQ/.test(nm) ? "quat" : /^Mod(Block|Building|Tw)/.test(nm) ? "go" : /^(Score|SpeedUpCount|LapsComplete|ModGeneratedLaps|ModLayoutScore|ModHorizon)$/.test(nm) ? "int" : "float"; }
     function learnKlasses(found) {
         var u = heapU32(), f = heap32(); if (!u) return;
         if (!varKlass.float) varKlass.float = majorityKlass(["zforce", "yforce", "SteerForceLeft", "SteerForceRight"].reduce(function (acc, nm) { return acc.concat(liveOnly(found[nm] || H.vars[nm] || [])); }, []));
@@ -888,7 +888,7 @@
         var u = heapU32(), f = heap32(), u16 = heapU16(); if (!u) return;
         var t0 = performance.now(), N = u.length, STEP = 1 << 15;
         var B = { g: fbits(G0), b5: fbits(5), b105: fbits(10.5), bm4: fbits(-4), one: fbits(1), b10: fbits(10), bm10: fbits(-10), b300: fbits(300) };
-        var names = ["zforce", "yforce", "SteerForceLeft", "SteerForceRight", "Score", "SpeedUpCount", "ModSectionDelay", "ModQ1", "ModBuilding", "ModBuildingFlat", "ModBuildingZombie", "ModBuildingMort", "ModBuildingGandalf", "ModHold", "ModMark", "ModSpan", "ModCameraOffset", "ModQCamera", "ModCameraTick"].concat(rampColliderNames, PIECE_VARS.reduce(function (acc, v) { return acc.concat([v, v + "Flat", v + "P", v + "N"]); }, [])).filter(function (nm) { return !H.vars[nm] || !H.vars[nm].length; });
+        var names = ["zforce", "yforce", "SteerForceLeft", "SteerForceRight", "Score", "SpeedUpCount", "LapsComplete", "ModGeneratedLaps", "ModLayoutScore", "ModHorizon", "ModSectionDelay", "ModQ1", "ModBuilding", "ModBuildingFlat", "ModBuildingZombie", "ModBuildingMort", "ModBuildingGandalf", "ModHold", "ModMark", "ModSpan", "ModCameraOffset", "ModQCamera", "ModCameraTick"].concat(rampColliderNames, PIECE_VARS.reduce(function (acc, v) { return acc.concat([v, v + "Flat", v + "P", v + "N"]); }, [])).filter(function (nm) { return !H.vars[nm] || !H.vars[nm].length; });
         var firsts = {}; names.forEach(function (nm) { firsts[nm.charCodeAt(0)] = (firsts[nm.charCodeAt(0)] || []).concat([nm]); });
         var strs = {}, owner = {}, flags = null, found = {};
         names.forEach(function (nm) { strs[nm] = []; found[nm] = []; });
@@ -1502,32 +1502,39 @@
         }, 2500);
     }
 
-    // Render distance: how many speed-up sections (laps) of track are built ahead. The game builds one more lap each time
-    // the ball passes a speed-up arch ("Check score" on the spawner), so building N-1 extra laps once at the start of a
-    // run keeps N laps ahead for the rest of it. 1 = the normal game. The extras go one at a time, once the spawner is idle.
+    // Render distance queues track in the native spawner, which services the
+    // request only after finishing its current lap. The distance changes how
+    // early a section is built, not its layout or the ball's speed/score.
     var KEY_VIEW = "slope-mod.viewDist", VIEW_MAX = 50;
     var viewDist = (function () { var n = parseInt(lsGet(KEY_VIEW), 10); return (n >= 1 && n <= VIEW_MAX) ? n : 1; })();
-    var aheadRun = -1, aheadLeft = 0, aheadLast = 0, aheadPrimed = false, aheadPos = null, aheadMoved = 0;
-    function stepAhead() {
-        if (!gameRunning || build || restartSeq) return;
-        if (aheadRun !== lastRestart) { aheadRun = lastRestart; aheadLeft = viewDist - 1; aheadLast = frameNo + 60; aheadPrimed = false; aheadPos = null; aheadMoved = frameNo; }   // a new run: let its first section spawn before adding more
-        // A paced section may need dozens of updates. Never interrupt its FSM by
-        // requesting another lap while SpawnPos is still advancing.
-        var pos = aheadLeft > 0 ? spawnPos() : null;
-        if (pos) {
-            if (!aheadPos || Math.abs(pos[0] - aheadPos[0]) + Math.abs(pos[1] - aheadPos[1]) + Math.abs(pos[2] - aheadPos[2]) > 0.01) aheadMoved = frameNo;
-            aheadPos = pos;
+    var aheadLeft = 0;
+    function readTrackCounter(name) {
+        var u = heapU32(), objs = H.vars[name];
+        if (!u || !varKlass.int || !objs || !objs.length) return null;
+        var best = null;
+        for (var i = 0; i < objs.length; i++) {
+            if (u[objs[i] >> 2] !== varKlass.int) continue;
+            var v = u[(objs[i] + 24) >> 2] | 0;
+            if (v >= 0) best = best === null ? v : Math.max(best, v);
         }
-        if (aheadLeft <= 0 || frameNo - aheadLast < 10 || frameNo - aheadMoved < 8) return;
-        if (gravityMode !== "off") return;                                                                            // a shaped track (Curves / 90 degree twists) spawns block by block and moves the spawner itself: extra laps would fight it
-        // test: the mod never sends "Offset Buildings to Match Spawner" for extra laps, so it does not touch the scenery at all
-        if (setState(SPAWNER, "Check score")) { aheadLeft--; aheadLast = frameNo; }
+        return best;
+    }
+    function stepAhead() {
+        var u = heapU32(), objs = H.vars.ModHorizon;
+        if (!u || !varKlass.int || !objs || !objs.length) return;
+        var laps = readTrackCounter("LapsComplete"), generated = readTrackCounter("ModGeneratedLaps");
+        var active = gameRunning && !build && !restartSeq && gravityMode === "off" && viewDist > 1;
+        var horizon = active && laps !== null ? laps + viewDist - 1 : 0;
+        for (var i = 0; i < objs.length; i++) {
+            var a = objs[i];
+            if (u[a >> 2] === varKlass.int && u[(a + 24) >> 2] !== horizon) u[(a + 24) >> 2] = horizon;
+        }
+        aheadLeft = generated === null ? 0 : Math.max(0, horizon - generated);
     }
     function setViewDist(n) {
         n = parseInt(n, 10);
         if (!(n >= 1)) n = 1;
         if (n > VIEW_MAX) n = VIEW_MAX;
-        if (gameRunning && aheadRun === lastRestart) aheadLeft = Math.max(0, aheadLeft + n - viewDist);   // raised mid-run: build the difference
         viewDist = n; lsSet(KEY_VIEW, n);
         var rng = document.getElementById("hud-view"), val = document.getElementById("hud-view-val");
         if (rng && String(rng.value) !== String(n)) rng.value = n;
