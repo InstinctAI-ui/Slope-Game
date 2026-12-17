@@ -5,7 +5,7 @@ from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from threading import Thread
 
-from playwright.sync_api import sync_playwright
+from playwright.sync_api import TimeoutError as PlaywrightTimeoutError, sync_playwright
 
 parser = argparse.ArgumentParser(description=__doc__)
 parser.add_argument('--chrome')
@@ -20,7 +20,7 @@ class Quiet(SimpleHTTPRequestHandler):
         pass
 
 
-def run(browser, url, mode):
+def run(browser, url, mode, attempt):
     page = browser.new_page(viewport={'width': 800, 'height': 450})
     errors = []
     page.on('pageerror', lambda err: errors.append(str(err)))
@@ -41,22 +41,41 @@ def run(browser, url, mode):
     page.wait_for_function('SlopeMod.isPlaying() && SlopeMod.track().s > 15', timeout=18000)
     assert page.evaluate('SlopeMod.track().mode') == mode
     assert page.evaluate('SlopeMod.addScore(17)') > 0
-    if mode == 'off':
-        # Use the real Unity fall-out state, not a mocked JS transition.
-        page.evaluate("gameInstance.SendMessage('t_fallOutZone', 'SetState', 'entered')")
-        page.wait_for_function('SlopeMod.nether()', timeout=4000)
-    else:
-        # Keep the center line until the rolled start is visible, then drive off the course.
+    # Follow the normal runtime. The straight start eventually drops the idle
+    # ball; the banked modes need steering out of the lane. Avoid the start tunnel.
+    steer = None
+    if mode != 'off':
         page.evaluate('SlopeMod.setAutopilot(true)')
-        page.wait_for_function('SlopeMod.nether() || SlopeMod.track().s > 110', timeout=17000)
-        if not page.evaluate('SlopeMod.nether()'):
-            page.evaluate('SlopeMod.setAutopilot(false)')
-            page.keyboard.down('ArrowLeft')
-            try:
-                page.wait_for_function('SlopeMod.nether() || !SlopeMod.isPlaying()', timeout=9500)
-            finally:
-                page.keyboard.up('ArrowLeft')
-    assert page.evaluate('SlopeMod.nether()'), page.evaluate('SlopeMod.log()')
+        page.wait_for_function('SlopeMod.overMenu() || SlopeMod.nether() || SlopeMod.track().s > ' + str((110, 67, 98, 81)[attempt]), timeout=14000)
+        if page.evaluate('SlopeMod.overMenu()'):
+            print(f'{mode}: ordinary game over before steering on course {attempt + 1}', flush=True)
+            page.close()
+            return False
+        page.evaluate('SlopeMod.setAutopilot(false)')
+        steer = ('ArrowRight', 'ArrowLeft')[attempt % 2]
+        page.keyboard.down(steer)
+    try:
+        page.wait_for_function('SlopeMod.netherFlight()?.blend === 0 || SlopeMod.overMenu()', timeout=17000)
+    except PlaywrightTimeoutError:
+        print(f'{mode}: no clear fall on course {attempt + 1}', flush=True)
+        page.close()
+        return False
+    finally:
+        if steer and not page.is_closed():
+            page.keyboard.up(steer)
+    if page.evaluate('SlopeMod.overMenu()'):
+        # An obstacle can end the run before reaching a gap on a random course.
+        assert not page.evaluate('SlopeMod.nether()')
+        print(f'{mode}: ordinary game over before the fall on course {attempt + 1}', flush=True)
+        page.close()
+        return False
+    flight = page.evaluate('SlopeMod.netherFlight()')
+    assert flight and sum(flight['from'][1:]) < page.evaluate('SlopeMod.netherBase()'), flight
+    assert not page.locator('#nether-transition').count()
+    if args.screenshots:
+        args.screenshots.mkdir(parents=True, exist_ok=True)
+        page.screenshot(path=args.screenshots / f'fall-{mode}.png')
+    page.wait_for_function('SlopeMod.netherScene() && SlopeMod.track().pos?.[2] < 0', timeout=8000)
     page.evaluate("SlopeShaders.setTrackColor('white'); SlopeShaders.setStyle('rainbow')")
     page.wait_for_function('SlopeMod.isPlaying() && SlopeMod.track().s > 24', timeout=16000)
     started = page.evaluate('''() => ({ score: SlopeMod.score(), track: SlopeMod.track(), ramps: SlopeRamps.stats(),
@@ -67,8 +86,8 @@ def run(browser, url, mode):
     assert started['color'] == 'white' and started['original'] == mode, started
     assert started['ramps']['enabled'] and started['ramps']['ramps'] == 0 and not any(started['slots']), started
     assert page.locator('#hud-gravity-badge').text_content() == 'Nether'
-    assert not page.locator('#nether-transition').is_visible()
-    page.wait_for_function('SlopeMod.track().s > 77', timeout=12000)
+    assert page.evaluate('!SlopeMod.netherFlight() && SlopeNether.stats().chunks > 0')
+    page.wait_for_function('SlopeMod.track().s > 87', timeout=15000)
     if args.screenshots:
         args.screenshots.mkdir(parents=True, exist_ok=True)
         page.screenshot(path=args.screenshots / f'nether-{mode}.png')
@@ -88,6 +107,7 @@ def run(browser, url, mode):
     assert not shader['errors'] and not shader['failed'], shader
     print(f'PASS {mode}: actual fall; score {started["score"]} carried over; straight, no ramps; second fall game over; next run restores settings', flush=True)
     page.close()
+    return True
 
 
 server = ThreadingHTTPServer(('127.0.0.1', 0), partial(Quiet, directory=str(Path(__file__).resolve().parent.parent)))
@@ -97,7 +117,7 @@ try:
         browser = pw.chromium.launch(headless=True, executable_path=args.chrome, args=[
             '--use-gl=angle', '--use-angle=swiftshader', '--enable-unsafe-swiftshader', '--no-sandbox'])
         for mode in args.mode or ('off', 'curves', 'twists', 'both'):
-            run(browser, args.url or f'http://127.0.0.1:{server.server_port}/', mode)
+            assert any(run(browser, args.url or f'http://127.0.0.1:{server.server_port}/', mode, n) for n in range(4)), mode
         browser.close()
 finally:
     server.shutdown()

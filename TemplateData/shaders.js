@@ -261,15 +261,7 @@
             "  vec3 c = texture2D(uTex, vUv).rgb; float d = depthAt(vUv);",
             "  float mx = max(c.r, max(c.g, c.b)); float mn = min(c.r, min(c.g, c.b));",
             "  vec2 uv = vUv; float haze = fbm(uv * vec2(8.0, 5.0) + vec2(uTime * 0.045, 0.0));",
-            "  float horizon = 0.43 + 0.035 * haze;",
             "  vec3 sky = mix(vec3(0.11, 0.032, 0.058), vec3(0.46, 0.105, 0.078), (1.0 - smoothstep(0.38, 0.96, uv.y)) * (0.46 + haze * 0.54));",
-            "  if (uv.y < horizon) {",
-            "    vec2 p = vec2((uv.x - 0.5) * 3.0, 0.7) / max(0.055, horizon - uv.y);",
-            "    float lava = fbm(p * 0.80 + vec2(0.0, uTime * 0.38));",
-            "    float veins = 1.0 - smoothstep(0.016, 0.095, abs(lava - 0.49));",
-            "    vec3 sea = mix(vec3(0.34, 0.049, 0.038), vec3(0.84, 0.18, 0.038), veins * (0.55 + lava * 0.45));",
-            "    sky = mix(sky, sea, smoothstep(0.0, 0.25, horizon - uv.y));",
-            "  }",
             "  vec2 air = uv * vec2(48.0, 24.0) + vec2(0.16, -0.52) * uTime;",
             "  vec2 cell = floor(air); float seed = hash(cell);",
             "  vec2 spot = vec2(seed, hash(cell + 9.0)) * 0.64 + 0.18;",
@@ -278,15 +270,48 @@
             "  float redLine = greenness(c) * smoothstep(0.045, 0.66, mx);",
             "  float hazard = smoothstep(0.14, 0.8, c.r - max(c.g, c.b));",
             "  float neutral = smoothstep(0.5, 0.97, mn);",
-            "  if (empty && mx < 0.04) { gl_FragColor = vec4(sky, 1.0); return; }",
-            "  float lz = depth && !empty ? linZ(d) : 12.0;",
-            "  vec3 w = uCamPos + uRot * viewPos(uv, lz);",
-            "  float grain = depth ? noise3(w * 1.63) : noise(uv * 260.0);",
-            "  vec3 basalt = mix(vec3(0.16, 0.032, 0.052), vec3(0.40, 0.073, 0.060), 0.55 * grain + 0.45 * lum(c));",
-            "  vec3 col = mix(basalt, vec3(1.0, 0.27, 0.095), redLine);",
-            "  col = mix(col, vec3(1.0, 0.075, 0.065), hazard);",
-            "  col = mix(col, sky, smoothstep(29.0, 160.0, lz) * (0.86 - 0.55 * redLine));",
-            "  col = mix(col, c, neutral);",
+            "  vec3 col = sky;",
+            "  if (!(empty && mx < 0.04)) {",
+            "    float lz = depth && !empty ? linZ(d) : 12.0;",
+            "    bool terrain = c.b > 0.77 && c.b < 0.98 && c.b > c.g + 0.11;",
+            "    if (terrain) {",
+            "      float lava = step(0.9, c.b);",
+            "      col = vec3(c.rg, mix(c.r * 0.4, c.g * 0.26, lava));",
+            "      col = mix(col, sky, smoothstep(35., 220., lz) * (0.78 - lava * 0.31));",
+            "    } else {",
+            "      col = mix(c * vec3(1.08, 0.49, 0.43), vec3(1., 0.31, 0.105), redLine);",
+            "      col = mix(col, vec3(1., 0.075, 0.065), hazard);",
+            "      col = mix(col, sky, smoothstep(45., 220., lz) * (0.63 - 0.44 * redLine));",
+            "      col = mix(col, c, neutral);",
+            "    }",
+            "  }",
+            // During the rebuild the camera follows the falling sphere through the
+            // void. Never sample or expose Unity's reset/menu frames. Fade into
+            // the actual start scene only after the rebuilt run is ready.
+            "  if (uP.x > 0.) {",
+            "    float t = uP.y; float blend = smoothstep(0., 1., uP.z);",
+            "    vec3 falling = mix(vec3(0.012, 0.019, 0.020), vec3(0.035, 0.046, 0.045), haze);",
+            "    falling = mix(falling, sky, blend);",
+            "    vec2 drift = vec2(uv.x * 50., uv.y * 7. - t * 14.);",
+            "    float grit = hash(floor(drift));",
+            "    float streak = step(0.955, grit) * (1. - smoothstep(0.03, .12, abs(fract(drift.x) - .5))) * sin(fract(drift.y) * 3.14159);",
+            "    falling += streak * mix(vec3(.18,.25,.22),vec3(.52,.17,.065),blend);",
+            "    if (uP.w < .5) {",
+            "      float radius = mix(.082,.101,smoothstep(0.,.3,t));",
+            "      vec2 ball = (uv - vec2(.5, .42 + (1. - blend) * .035 * exp(-t * 2.))) * vec2(uRes.x/uRes.y,1.) / radius;",
+            "      float d2 = dot(ball,ball);",
+            "      if (d2 < 1.) {",
+            "        vec3 n = vec3(ball,sqrt(1. - d2));",
+            "        float lng = atan(n.x,n.z) * 1.9 + t*.72;",
+            "        float lat = asin(clamp(n.y,-1.,1.)) * 2.2 - t*1.85;",
+            "        float mesh = 1. - smoothstep(.029,.073,min(abs(fract(lng)-.5),abs(fract(lat)-.5)));",
+            "        vec3 rim = mix(vec3(.29,1.,.50),vec3(1.,.32,.10),blend);",
+            "        float lit = .7 + .3 * max(0.,dot(n,normalize(vec3(-.4,.7,1.))));",
+            "        falling = mix(falling, (vec3(.017,.024,.024) + rim * mesh * lit), 1.-smoothstep(.94,1.,d2));",
+            "      }",
+            "    }",
+            "    col = mix(falling, col, blend);",
+            "  }",
             "  gl_FragColor = vec4(col, 1.0);",
             "}"
         ].join("\n"),
@@ -1278,12 +1303,13 @@
 
     function present(sceneState) {
         stats.frames++;
-        var nether = window.SlopeMod && SlopeMod.netherScene && SlopeMod.netherScene();
+        var flight = window.SlopeMod && SlopeMod.netherFlight && SlopeMod.netherFlight();
+        var nether = flight || (window.SlopeMod && SlopeMod.netherScene && SlopeMod.netherScene());
         var style = nether ? null : STYLES[styleId];
         var light = nether ? NETHER : (lightId === "normal" && trackColor === "white") ? WHITE_OFF : LIGHTS[lightId];
         if (!nether && rtOn && light && !light.failed) { var rl = rtLight(light); if (!rl.failed) light = rl; }
         var wasRedirected = redirectActive && res && res.main && res.main.ok;
-        var chain = enabled && gl ? buildChain(light, style) : [];
+        var chain = (enabled || nether) && gl ? buildChain(light, style) : [];
         if (!gl || (gl.isContextLost && gl.isContextLost())) { stats.passes = 0; return; }
         var w = gl.drawingBufferWidth, h = gl.drawingBufferHeight;
         if (!(w > 0 && h > 0)) return;
@@ -1348,7 +1374,7 @@
                 if (p.u.uTex) g.uniform1i(p.u.uTex, 0); if (p.u.uTex2) g.uniform1i(p.u.uTex2, 1); if (p.u.uTex3) g.uniform1i(p.u.uTex3, 2); if (p.u.uDepth) g.uniform1i(p.u.uDepth, 3);
                 if (p.u.uRes) g.uniform2f(p.u.uRes, ow, oh); if (p.u.uTexel) g.uniform2f(p.u.uTexel, 1 / src.w, 1 / src.h);
                 if (p.u.uTime) g.uniform1f(p.u.uTime, t); if (p.u.uHue) g.uniform1f(p.u.uHue, hue); if (p.u.uSpeed) g.uniform1f(p.u.uSpeed, speed); if (p.u.uAmount) g.uniform1f(p.u.uAmount, intensity); if (p.u.uReflSteps) g.uniform1f(p.u.uReflSteps, reflSteps); if (p.u.uTrack) g.uniform1f(p.u.uTrack, trackColor === "white" ? 1 : 0); if (p.u.uLine) g.uniform1f(p.u.uLine, lineDull); if (p.u.uCamPos) g.uniform3f(p.u.uCamPos, cam.pos[0], cam.pos[1], cam.pos[2]);
-                var P = pass.p || [], Q = pass.q || [];
+                var P = pass.fs === "nether" && flight ? [1, flight.elapsed, flight.blend, flight.pov ? 1 : 0] : pass.p || [], Q = pass.q || [];
                 if (p.u.uP) g.uniform4f(p.u.uP, P[0] || 0, P[1] || 0, P[2] || 0, P[3] || 0);
                 if (p.u.uQ) g.uniform4f(p.u.uQ, Q[0] || 0, Q[1] || 0, Q[2] || 0, Q[3] || 0);
                 if (p.u.uCam) g.uniform4f(p.u.uCam, cam.a, cam.b, cam.near, cam.far);
@@ -1360,7 +1386,7 @@
             }
         } finally {
             // decide where the game draws next frame, then put its state back
-            redirectActive = !!(enabled && light && light.dir && !light.failed && ensureMain());
+            redirectActive = !!((enabled || nether) && light && light.dir && !light.failed && ensureMain());
             restoreState(state);
         }
         stats.passes = drawn;
