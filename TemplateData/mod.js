@@ -191,6 +191,7 @@
         var origDEI = P.drawElementsInstanced, origDAI = P.drawArraysInstanced;
         P.drawElements = function (mode, count, type, offset) {
             frameDraws.push(count);
+            if (count === COURSE_BATCH && nether && !titleMenu && !overMenu) return;
             var draw = titleDraws.length;
             if (!gameRunning && draw < 40) titleDraws.push(count + "@" + offset);
             if (count < 300) {
@@ -410,28 +411,57 @@
     var build = null;
     // restart: null | { phase: "beat" | "defuse" | "clear", since }
     var restartSeq = null;
-    var nether = false, netherCarry = null, resetNetherScore = false;
+    var nether = false, netherCarry = null, resetNetherScore = false, netherFlight = null;
+    // The skyline chunks translate by (x, -2190, 2190). Their base is therefore
+    // constant in y+z, independent of chunk/spawn position. These are the lower
+    // bounds of the transformed meshes (see sharedassets0), with room for the ball.
+    var CITY_BASE = -3175, FIGURE_BASE = -145;
+    var fallCommit = false, sawCity = false, lastFallDepth = null;
     function setNether(on) {
         nether = on;
         if (window.SlopeRamps) SlopeRamps.reset();
         document.documentElement.classList.toggle("slope-nether", on);
-        var banner = document.getElementById("nether-transition");
-        if (banner) banner.hidden = !on;
-        if (!on) { netherCarry = null; resetNetherScore = true; }
+        if (!on) { netherCarry = null; resetNetherScore = true; netherFlight = null; }
     }
-    function enterNether(nativeFall) {
+    function enterNether() {
         if (nether || restartSeq || build) return;
         netherCarry = readTrackCounter("Score");
+        netherFlight = { at: performance.now(), readyAt: null, from: ballPos.slice(), pov: ballPov };
         setNether(true);
-        // Do not change nextGravityMode or the saved settings. Straight takes effect before building new pieces.
         gravityMode = "off";
-        if (nativeFall) gameRunning = false;   // the fall-out FSM already sent the stock death event
+        if (gravWritten) writeGravity(0, G0, 0);
         requestRestart(false, true);
-        if (nativeFall) {
-            plainRestart();   // cancel Unity's queued game-over before clearing the old course
-            restartSeq.since = frameNo; restartSeq.startSent = false;
+        note("fall -> Nether, score " + netherCarry + ", below skyline y+z=" + (ballPos[1] + ballPos[2]).toFixed(0));
+    }
+    function fallPhase() {
+        if (!netherFlight) return null;
+        var t = performance.now(), f = netherFlight;
+        var blend = f.readyAt === null ? 0 : Math.min(1, (t - f.readyAt) / 590);
+        if (blend >= 1) { netherFlight = null; return null; }
+        return { elapsed: (t - f.at) / 1000, blend: blend, pov: f.pov, from: f.from };
+    }
+    function stepDeepFall() {
+        if (!ballPos || !track) return false;
+        var depth = ballPos[1] + ballPos[2], descending = lastFallDepth !== null && depth < lastFallDepth - 0.01;
+        lastFallDepth = depth;
+        if (nether) {
+            // The stock trigger also handles a second fall when it can see it. A
+            // wide miss can bypass its narrow collider, so backstop actual falls.
+            if (depth < FIGURE_BASE && descending && !fallCommit) {
+                fallCommit = true; setState("t_fallOutZone", "entered");
+            }
+            return false;
         }
-        note("fall -> Nether, score " + netherCarry);
+        // Keep normal physics around the playable space (including jumps, banked
+        // tracks and stacked courses). Beyond it, speed up the long void descent.
+        if (!fallCommit && depth < -78 && descending) {
+            fallCommit = true;
+            note("deep fall, skyline base " + (sawCity ? CITY_BASE : FIGURE_BASE));
+        }
+        if (!fallCommit) return false;
+        if (depth < (sawCity ? CITY_BASE : FIGURE_BASE) && descending) { enterNether(); return true; }
+        writeGravity(0, -385, 0);
+        return true;
     }
     function consumeFallSignal() {
         var u = heapU32(), objs = H.vars.ModFallSignal, triggered = false;
@@ -481,8 +511,7 @@
                 writeScore(netherCarry, false);
                 netherCarry = null;
             }
-            var banner = document.getElementById("nether-transition");
-            if (banner) banner.hidden = true;
+            if (netherFlight) netherFlight.readyAt = performance.now();
         }
     }
     function stepBuild(restarted) {
@@ -553,21 +582,28 @@
         var c = 0;
         for (var i = 0; i < draws.length; i++) if (draws[i] === COURSE_BATCH) c++;
         lastCourseCount = c;
+        if (c && !nether) sawCity = true;
         var wasRunning = gameRunning;
         var restarted = musicStarted;
         if (restarted) {
             if (nether && !restartSeq && !build && !wasRunning) setNether(false);
             lastRestart = frameNo; lastRestartAt = performance.now(); gameRunning = true; resetTrackRun();
+            fallCommit = false; lastFallDepth = null;
+            if (!nether) {
+                sawCity = !buildingWritten || buildingWritten === (buildingPtr && buildingPtr.original);
+                setState("t_fallOutZone", "do nothing");
+            } else {
+                parkKillZone(false);
+                setState("t_fallOutZone", "listener");
+            }
             if (resetNetherScore && !restartSeq) { writeScore(0, false); resetNetherScore = false; }
         }
         var died = musicStopped && !musicStarted && frameNo - lastRestart > RESTART_GRACE;
         if (died) gameRunning = false;                 // (the skyline draw count is not used here: the camera may simply be looking away)
         musicStopped = musicStarted = false;
 
-        var nativeFall = consumeFallSignal();
-        if (nativeFall && !nether && !build && !restartSeq && !restarted && (wasRunning || gameRunning)) {
-            enterNether(true);
-        } else if (restartSeq) {
+        consumeFallSignal();   // game-over still uses the native event; it never starts the Nether
+        if (restartSeq) {
             stepRestart();
         } else if (build) {
             stepBuild(restarted);
@@ -1412,11 +1448,13 @@
         writeFloatVar("ModHold", perFrame ? 1000 : 0);               // every spawner step re-arms its Wait from this: 0 = burst, 1000 s = hold
         setSectionDelay(0);                                          // ...and the mod releases one step per frame (the step re-arms before any further update)
         if (playing) resolveRig();
+        if (playing && !nether) parkKillZone(true);
+        if (playing && stepDeepFall()) return gravityMode === "off" ? [0, 0, 0, 1] : (track && track.camQ);
         if (gravityMode === "off" || !playing || !track) {
             setTrackBadge(nether && playing ? "Nether" : "");
             if (gravWritten) writeGravity(0, G0, 0);
             if (autopilot && playing && gravityMode === "off") { trackBall(); if (ballPos) { var wantS = ballPos[0] > 5.6 ? "ArrowLeft" : ballPos[0] < 4.4 ? "ArrowRight" : null; if (wantS !== autoKey) { if (autoKey) keyEvent("keyup", autoKey, autoKey === "ArrowLeft" ? 37 : 39); if (wantS) keyEvent("keydown", wantS, wantS === "ArrowLeft" ? 37 : 39); autoKey = wantS; } } }   // test: straight-lane autopilot
-            if (track && gravityMode === "off") { writeSpawnRot(spawnQ(0)); writeQuatVar("ModQ1", spawnQ(0)); writeBlockChoice(0); writeRigQ([0, 0, 0, 1]); parkKillZone(false); if (vlen(track.dApplied) > 0) { shiftSpawnBy(v3(track.dApplied, -1)); track.dApplied = [0, 0, 0]; } }
+            if (track && gravityMode === "off") { writeSpawnRot(spawnQ(0)); writeQuatVar("ModQ1", spawnQ(0)); writeBlockChoice(0); writeRigQ([0, 0, 0, 1]); if (nether) parkKillZone(false); if (vlen(track.dApplied) > 0) { shiftSpawnBy(v3(track.dApplied, -1)); track.dApplied = [0, 0, 0]; } }
             return;
         }
         trackBall(); watchSpawner();
@@ -1432,7 +1470,11 @@
         var fallDistance = Math.hypot(offAxis[0], vdot(offAxis, N0));
         if (fallDistance > 36) {
             if (!track.fallSince) { track.fallSince = nowT; track.fallDistance = fallDistance; }
-            if (nowT - track.fallSince > 220 && fallDistance > track.fallDistance + 4) { enterNether(false); return; }
+            if (!nether && nowT - track.fallSince > 220 && fallDistance > track.fallDistance + 4) {
+                // A rolled lane can throw the ball sideways or up. Once safely
+                // outside the lane envelope, let it fall vertically to the same base.
+                fallCommit = true;
+            }
         } else track.fallSince = 0;
         // The section roll is a good camera/air frame, but it ignores banks built into the
         // mesh and the small facets of a twist. Use the actual supporting collider's
@@ -1827,6 +1869,8 @@
         speed: function () { return Math.sqrt(ballVel[0] * ballVel[0] + ballVel[1] * ballVel[1] + ballVel[2] * ballVel[2]); },
         score: function () { return readTrackCounter("Score"); },
         nether: function () { return nether; },
+        netherFlight: fallPhase,
+        netherBase: function () { return sawCity ? CITY_BASE : FIGURE_BASE; },
         netherScene: function () { return nether && !build && !restartSeq && !overMenu && !titleMenu; },
         moveRampCollider: moveRampCollider,
         boost: startBoost,                     // boost(speedMul, upMul, maxMs, upMs): the super ramps' launch (TemplateData/ramps.js)
