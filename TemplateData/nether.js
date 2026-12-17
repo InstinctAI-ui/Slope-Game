@@ -91,6 +91,10 @@
             prism(a,cx-14,base+SHELF-3,dz,28,3,ROW,center,dx,dy);
             prism(a,cx-13.75,base+FLOOR-.1,dz,27.5,SHELF-FLOOR-2.88,ROW,center,dx,dy);
             for(var dir=-1;dir<=1;dir+=2) {
+                // One closed wall behind the sculpted near ledges. Shared endpoints
+                // keep the far silhouette solid even when the course shifts or drops.
+                var wallRock=biome(dz+ROW/2,dir*(HALF-2));
+                prism(a,cx+(dir<0?-HALF:HALF-4),base+FLOOR-1,dz,4,ROOF-FLOOR+26,ROW,wallRock,dx,dy);
                 for(var j=0;j<5;j++) {
                     var off=15+j*24, kind=biome(dz+ROW/2,dir*(off+12));
                     var x=cx+(dir<0?-off-24:off), foot=base+FLOOR, y=foot+Math.floor(rand()*4)*2;
@@ -207,7 +211,9 @@
         }
     }
     if(window.SlopeShaders) SlopeShaders.onScene(onScene);
-    window.SlopeNether={observe:observe, stats:function(){
+    window.SlopeNether={observe:observe, trackDepth:function(p){
+        return anchors.size ? (p[1]+p[2])*R-at((p[2]-p[1])*R)[1] : null;
+    }, stats:function(){
         return {chunks:chunks,draws:draws,anchors:anchors.size,width:HALF*2,vertices:resource&&resource.count||0,
             along:last, center:last===null?null:at(last),floor:last===null?null:at(last)[1]+FLOOR,
             biomes:last===null?[]:[-70,0,70].map(function(x){return names[biome(last,x)];})};

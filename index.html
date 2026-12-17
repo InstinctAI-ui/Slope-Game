@@ -17,8 +17,8 @@
     <script src="TemplateData/coins.js?v=nether-biomes"></script>
     <script src="TemplateData/ramps.js?v=nether"></script>
     <script src="TemplateData/julien.js"></script>
-    <script src="TemplateData/nether.js?v=nether-biomes"></script>
-    <script src="TemplateData/mod.js?v=nether-descent"></script>
+    <script src="TemplateData/nether.js?v=nether-closed-sides"></script>
+    <script src="TemplateData/mod.js?v=pace-nether-towers"></script>
     <script src="TemplateData/UnityProgress.js"></script>
     <script src="TemplateData/unityloader41.js"></script>
     <style>
@@ -153,6 +153,7 @@ Slope game itself is by Y8 Games / IDnet, not by this fork.
             <option value="both">Both</option>
         </select>
                 <label class="hud-label" for="hud-fps" title="Show the frame rate in the bar at the top of the screen">Show FPS</label><input id="hud-fps" type="checkbox">
+                <label class="hud-label" for="hud-vsync" title="When off, game frames can run independently of display refresh. The frame cap still applies.">VSync</label><input id="hud-vsync" type="checkbox" checked>
                 <label class="hud-label" for="hud-cap" title="Frame cap: 10 to 240 fps in steps of 10, then unlimited">Frame cap <span id="hud-cap-val">Unlimited</span></label>
                 <input id="hud-cap" class="hud-range" type="range" min="1" max="25" step="1" value="25" title="Frame cap">
                 <label class="hud-label" for="hud-coins"title="Collectable coins on the hard parts of the course: tunnel tops, the jump lips, the edges of thin and tilted lanes; each one is a point">Coins</label><input id="hud-coins" type="checkbox">
@@ -165,7 +166,7 @@ Slope game itself is by Y8 Games / IDnet, not by this fork.
     </div>
 
     <script>
-        var gameInstance = UnityLoader.instantiate("gameContainer", "Build/slope.json?v=nether", {
+        var gameInstance = UnityLoader.instantiate("gameContainer", "Build/slope.json?v=pace-nether-towers", {
             onProgress: UnityProgress,
             Module: {
                 onRuntimeInitialized: function () {
