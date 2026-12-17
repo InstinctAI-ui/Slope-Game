@@ -178,20 +178,9 @@
     var frameDraws = [];          // index counts of draws in the frame being rendered
     var gameReadyAt = 0, sceneSeen = false;   // loading finished / first full scene frame drawn (SlopeMod.loaded)
 
-    // Title menu: the "download" (Google Play) button under Leaderboard is not drawn. Its border, label and icon are one
-    // batched UI buffer, drawn as 54 indices at byte 108, 48 at 216 and 6 at 312; nothing else on the title menu uses
-    // those offsets. titleMenu comes from the previous frame's draw list (frameLoop).
-    var titleMenu = false, HIDDEN_TITLE_DRAWS = { "54@108": 1, "48@216": 1, "6@312": 1 };
-    // The "Guest" label above Login is a 30-index draw at offset 0 that comes right after the download button's last draw
-    // (6@312); "SLOPE" and the Login label are 30@0 too, but come elsewhere in the order, so they are kept.
-    // The "Feedback" button (bottom left) is the last pair: its 54@0 box right after the Leaderboard label (66@0), then
-    // its 48@0 label (no other title draw is 48@0).
-    var prevTitleDraw = "";
-    HIDDEN_TITLE_DRAWS["48@0"] = 1;
-    // Game-over screen: its small UI draws (index count < 300) come in a fixed order: speaker icon (54, 6), the game's
-    // Leaderboard button (54 box, 66 label), AGAIN (54, 30), Menu (54, 24), then the id.net leaderboard panel (everything
-    // after). The Leaderboard button and the panel are not drawn, so that space is empty; the mod's own Leaderboard box
-    // sits there instead. overMenu comes from the previous frame's UI draw list (frameLoop).
+    // Keep the original title and Play controls; hide the legacy account,
+    // download, feedback and score controls in the compiled title menu.
+    var titleMenu = false, titleDraws = [], titlePlayLabel = -1;
     var overMenu = false, frameUi = [], uiOrd = 0, OVER_UI_SIG = [54, 6, 54, 66, 54, 30, 54, 24];
     function isOverMenu(ui) {
         if (gameRunning || ui.length < OVER_UI_SIG.length) return false;
@@ -203,11 +192,15 @@
         var origDEI = P.drawElementsInstanced, origDAI = P.drawArraysInstanced;
         P.drawElements = function (mode, count, type, offset) {
             frameDraws.push(count);
-            if (titleMenu) {
-                var key = count + "@" + offset, prev = prevTitleDraw; prevTitleDraw = key;
-                if (HIDDEN_TITLE_DRAWS[key] || (key === "30@0" && prev === "6@312") || (key === "54@0" && prev === "66@0")) return;
+            var draw = titleDraws.length;
+            if (!gameRunning && draw < 40) titleDraws.push(count + "@" + offset);
+            if (count < 300) {
+                var ord = uiOrd++;
+                frameUi.push(count);
+                if (overMenu && (ord === 2 || ord === 3 || ord >= 8)) return;
             }
-            if (count < 300) { var ord = uiOrd++; frameUi.push(count); if (overMenu && (ord === 2 || ord === 3 || ord >= 8)) return; }
+            if (titleMenu && !(draw === 0 && count === 30) &&
+                !(titlePlayLabel > 0 && (draw === titlePlayLabel - 1 || draw === titlePlayLabel))) return;
             return origDE.apply(this, arguments);
         };
         P.drawArrays = function (mode, first, count) { frameDraws.push(count); return origDA.apply(this, arguments); };
@@ -216,6 +209,22 @@
     }
     if (window.WebGLRenderingContext) hookContext(WebGLRenderingContext.prototype);
     if (window.WebGL2RenderingContext) hookContext(WebGL2RenderingContext.prototype);
+
+    ["pointerdown", "pointerup", "mousedown", "mouseup", "click", "dblclick", "auxclick"].forEach(function (type) {
+        window.addEventListener(type, function (event) {
+            var el = event.target;
+            if ((!titleMenu && !overMenu) || !el || el.tagName !== "CANVAS") return;
+            var r = el.getBoundingClientRect(), x = (event.clientX - r.left) / r.width, y = (event.clientY - r.top) / r.height;
+            var kept = titleMenu ? x >= .32 && x <= .68 && y >= .39 && y <= .49 :
+                ((x <= .24 || (x >= .31 && x <= .69)) && y >= .86) || (x >= .78 && y <= .10);
+            if (!kept) { event.preventDefault(); event.stopImmediatePropagation(); }
+        }, true);
+    });
+    var openWindow = window.open;
+    window.open = function (url) {
+        if (typeof url === "string" && isBlocked(url)) { noteBlocked("window", url); return null; }
+        return openWindow.apply(this, arguments);
+    };
 
     // ======================================================================
     // Audio hook: the run's music track (a ~24 s buffer) is stopped at the
@@ -702,7 +711,11 @@
         if (!sceneSeen && gameReadyAt && draws.length >= 12) sceneSeen = true;   // Unity's splash draws a few quads; the menu scene draws many
         lastDraws = draws;
         titleMenu = isTitleMenu(draws);
+        titlePlayLabel = titleMenu ? titleDraws.findIndex(function (key, i) { return key === "24@0" && titleDraws[i - 1] === "54@0"; }) : -1;
+        titleDraws.length = 0;
+
         overMenu = isOverMenu(frameUi); frameUi = []; uiOrd = 0;
+        document.documentElement.classList.toggle("slope-menu", titleMenu || overMenu);
         if (freecam && fcFrozen) { try { holdFreecam(); } catch (e) { /* never break the game loop */ } requestAnimationFrame(frameLoop); return; }
         try { examineFrame(draws); } catch (e) { /* never break the game loop */ }
         try { syncBuilding(); } catch (e) { /* diagnostics only */ }
@@ -1430,17 +1443,13 @@
     ["keydown", "keypress", "keyup"].forEach(function (type) {
         window.addEventListener(type, function (e) {
             var t = e.target;
-            if (!t || !t.closest || !t.closest("#hud, .lb-root")) return;   // the HUD and the leaderboard's name field
+            if (!t || !t.closest || !t.closest("#hud")) return;
             // Returning focus to the closed menu button must still allow play.
             if (t.id === "mod-menu-button" && !(modMenu && modMenu.open) && /^(ArrowLeft|ArrowRight|[aAdDqQrRfFvVlL])$/.test(e.key)) return;
             e.stopImmediatePropagation();
             if (type !== "keydown") return;
             // The shield also stops events reaching target/document listeners, so handle
             // menu shortcuts here before returning control to the browser.
-            if (t.closest(".lb-root")) {              // the leaderboard's name field: Enter or Escape leaves it (its own listeners never see keys through this shield)
-                if (e.key === "Enter" || e.key === "Escape") { e.preventDefault(); t.blur(); }
-                return;
-            }
             if (e.key === "Escape" && modMenu && modMenu.open) { e.preventDefault(); modMenu.close(); }
             else if (e.key === "Escape" || (e.key === "Enter" && t.tagName !== "BUTTON" && t.type !== "checkbox")) { e.preventDefault(); t.blur(); }
         }, true);
@@ -1627,53 +1636,11 @@
         if (root.requestFullscreen) root.requestFullscreen().catch(function () { /* denied */ });
     }
 
-    // Leaderboard on the menus after a run. leaderboard.js shows its title-menu box only before the
-    // first run and opens the board over the id.net panel at game over. The two menus are told apart
-    // by their draw calls (UI text, 6 indices per glyph; both draw under 40 calls, only the title
-    // draws a 42 and a 48). The ~3 s after a death still draw the 3D scene (the 5190-index city,
-    // 600/804 pieces) in under 40 calls, so a menu also needs every draw to be small UI text. After a run:
-    //  - title menu: the title box comes back.
-    //  - game-over screen (the AGAIN one): the id.net panel (a fixed 400x400 canvas-pixel box, centred)
-    //    and the game's own Leaderboard button at the top are not drawn (OVER_UI_SIG), the board no longer
-    //    opens by itself, and a Leaderboard box in the centre of the screen opens it.
-    var lbOverBtn = null, lbDeathsSeen = 0, lbHoldUntil = 0;
-    function menuScreen() {
-        var d = lastDraws;
-        if (overMenu && deaths) return "over";   // the game-over UI order (OVER_UI_SIG), even with a leftover 3D draw
-        if (gameRunning || !deaths || !d.length || d.length >= 40) return null;
-        for (var i = 0; i < d.length; i++) if (d[i] > 300) return null;   // the 3D scene is still up: not on a menu yet
-        return d.indexOf(42) >= 0 && d.indexOf(48) >= 0 ? "title" : "over";
-    }
-    function isTitleMenu(d) {               // the same rule as menuScreen, before the first run too (drives HIDDEN_TITLE_DRAWS)
+    function isTitleMenu(d) {
         if (gameRunning || !d.length || d.length >= 40) return false;
         for (var i = 0; i < d.length; i++) if (d[i] > 300) return false;
         return d.indexOf(42) >= 0 && d.indexOf(48) >= 0;
     }
-    function lbOverlay(root) {
-        if (lbOverBtn && lbOverBtn.parentNode === root) return;
-        lbOverBtn = document.createElement("div"); lbOverBtn.className = "lb-box lb-btn lb-title-btn lb-over-btn"; lbOverBtn.textContent = "Leaderboard";
-        lbOverBtn.addEventListener("click", function () { lbHoldUntil = 0; root.classList.remove("lb-hold"); if (window.SlopeLeaderboard) SlopeLeaderboard.open(); });
-        root.insertBefore(lbOverBtn, root.firstChild);   // under the board
-    }
-    setInterval(function () {
-        var lb = window.SlopeLeaderboard, root = document.querySelector(".lb-root");
-        if (!lb || !root) return;
-        var open = false; try { open = !!lb.stats().open; } catch (e) { return; }
-        if (deaths > lbDeathsSeen) { lbDeathsSeen = deaths; lbHoldUntil = Date.now() + 1500; root.classList.add("lb-hold"); }   // keep the automatic game-over board hidden...
-        if (lbHoldUntil) {
-            if (open && !gameRunning) { lb.close(); open = false; lbHoldUntil = Date.now(); }                                // ...and close it as soon as it opens
-            if (Date.now() >= lbHoldUntil) { lbHoldUntil = 0; root.classList.remove("lb-hold"); }
-        }
-        lbOverlay(root);
-        var scr = menuScreen(), titleBtn = root.querySelector(".lb-title-btn:not(.lb-over-btn)");
-        var over = scr === "over";
-        lbOverBtn.style.display = over && !open ? "flex" : "none";
-        if (titleBtn) {
-            if (over && titleBtn.style.display !== "none") titleBtn.style.display = "none";                         // it would sit on AGAIN
-            else if (scr === "title" && !open && titleBtn.style.display === "none") titleBtn.style.display = "flex";
-        }
-    }, 100);
-
     window.SlopeMod = {
         blockedCount: function () { return blockedCount; },
         stackTarget: function () { return stackTarget; },
