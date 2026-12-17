@@ -1,10 +1,10 @@
 /* Slope mod: super ramps (loaded after coins.js, before mod.js).
  *
  * Every so often a lane block carries a super ramp: an orange wedge over the last 6.6 units of the block. A ball
- * that runs onto it is shoved to five times its speed and launched upward, flying a long way down the course before
- * it lands. The ramp lives entirely in the mod: coins.js already recognises every lane block the game draws (by its
+ * that runs onto it gets a forward and upward boost, flying a long way down the course before
+ * it lands. The orange mesh is drawn by the mod and the scene supplies its solid Unity collider. Coins.js recognises every lane block the game draws (by its
  * vertex buffer and object-to-world matrix) and hands out its lane frame, so the ramp is laid out in that frame,
- * drawn into the game's frame (SlopeShaders.onScene, depth-tested like the coins), and the launch is a timed write of
+ * drawn into the game's frame (SlopeShaders.onScene, depth-tested like the coins), while the launch is a separate timed write of
  * the game's own push variables (SlopeMod.boost: zforce forward until the speed reaches the target, yforce upward).
  * Which blocks get a ramp is a hash of the block's key, so a ramp stays where it was first seen; a block under a
  * tunnel, a rolled block, or one too close to the ball or to the previous ramp never gets one.
@@ -14,7 +14,9 @@
 (function () {
     "use strict";
     var KEY_ON = "slope-mod.ramps";
-    var P = { every: 11, speedMul: 9, upMul: 5.0, maxMs: 350, upMs: 250, foot: 7.5, top: 14.0, rise: 2.8, inset: 0.6, minGap: 9, minAhead: 25, minS: 120 };
+    // Shape is shared with the baked wedge in tools/patch_ramp_colliders.py.
+    var SHAPE = { foot: 7.5, top: 14.0, rise: 2.8, inset: 0.6 };
+    var P = { every: 11, speedMul: 9, upMul: 5.0, maxMs: 350, upMs: 250, minGap: 9, minAhead: 25, minS: 120 };
     var BLOCK = 14.1421;
     function lsGet(k) { try { return localStorage.getItem(k); } catch (e) { return null; } }
     function lsSet(k, v) { try { localStorage.setItem(k, String(v)); } catch (e) { /* storage blocked */ } }
@@ -54,7 +56,7 @@
     }
     function makeRamp(f) {
         // the wedge in the block's lane frame: x inset..10-inset, foot at s=foot (n 0) rising to s=top (n rise)
-        var x0 = P.inset, x1 = 10 - P.inset, s0 = P.foot, s1 = P.top, h = P.rise;
+        var x0 = SHAPE.inset, x1 = 10 - SHAPE.inset, s0 = SHAPE.foot, s1 = SHAPE.top, h = SHAPE.rise;
         function W(x, s, n) { return [f.org[0] + f.right[0] * x + f.fwd[0] * s + f.up[0] * n, f.org[1] + f.right[1] * x + f.fwd[1] * s + f.up[1] * n, f.org[2] + f.right[2] * x + f.fwd[2] * s + f.up[2] * n]; }
         var A = W(x0, s0, 0), B = W(x1, s0, 0), C = W(x1, s1, h), D = W(x0, s1, h), E = W(x1, s1, 0), F = W(x0, s1, 0);
         var top = [1.0, 0.55, 0.08], edge = [1.0, 0.85, 0.3], back = [0.45, 0.12, 0.02], side = [0.75, 0.32, 0.05];
@@ -74,6 +76,33 @@
             tri(R1, R0, R3, edge); tri(R1, R3, R2, edge);
         }
         return { key: f.key, fr: f, data: new Float32Array(v), count: v.length / 6, fired: 0, s0: dot(f.org, FWD0) };
+    }
+
+    // Keep native colliders on the nearest live ramps. A ramp keeps its slot until
+    // it despawns or moves out of range; only then is the static collider moved.
+    var slots = [null, null, null, null];
+    function laneRotation(f) {
+        var r = f.right, u = f.up, v = f.fwd, t = r[0] + u[1] + v[2], m;
+        if (t > 0) { m = 2 * Math.sqrt(1 + t); return [(u[2] - v[1])/m, (v[0] - r[2])/m, (r[1] - u[0])/m, m/4]; }
+        if (r[0] > u[1] && r[0] > v[2]) { m = 2 * Math.sqrt(1 + r[0] - u[1] - v[2]); return [m/4, (r[1] + u[0])/m, (r[2] + v[0])/m, (u[2] - v[1])/m]; }
+        if (u[1] > v[2]) { m = 2 * Math.sqrt(1 + u[1] - r[0] - v[2]); return [(r[1] + u[0])/m, m/4, (u[2] + v[1])/m, (v[0] - r[2])/m]; }
+        m = 2 * Math.sqrt(1 + v[2] - r[0] - u[1]); return [(r[2] + v[0])/m, (u[2] + v[1])/m, m/4, (r[1] - u[0])/m];
+    }
+    function syncColliders(ballS, active) {
+        if (!window.SlopeMod || !SlopeMod.moveRampCollider) return;
+        var candidates = active ? Object.keys(ramps).map(function (k) { return ramps[k]; }).filter(function (r) {
+            return r.s0 >= ballS - 32 && r.s0 <= ballS + 256;
+        }).sort(function (a, b) { return Math.abs(a.s0 - ballS) - Math.abs(b.s0 - ballS); }).slice(0, slots.length) : [];
+        var pending = candidates.filter(function (r) { return !slots.includes(r); });
+        for (var slot = 0; slot < slots.length; slot++) {
+            if (slots[slot] && candidates.includes(slots[slot])) continue;
+            var next = pending[0];
+            if (!next && !slots[slot]) continue;
+            if (SlopeMod.moveRampCollider(slot, next ? next.fr.org : [-2000 - slot * 20, 0, 0], next ? laneRotation(next.fr) : [0, 0, 0, 1])) {
+                slots[slot] = next || null;
+                if (next) pending.shift();
+            }
+        }
     }
 
     // ------------------------------------------------------------------ the launch
@@ -101,7 +130,7 @@
         for (var k in ramps) {
             var r = ramps[k]; if (r.fired) continue;
             var c = laneCoords(r.fr, ballPos);
-            if (c[1] >= P.foot - 0.4 && c[1] <= P.top + 0.6 && c[0] > P.inset - 0.6 && c[0] < 10 - P.inset + 0.6 && c[2] > -1 && c[2] < P.rise + 1.5) fire(r);
+            if (c[1] >= SHAPE.foot - 0.4 && c[1] <= SHAPE.top + 0.6 && c[0] > SHAPE.inset - 0.6 && c[0] < 10 - SHAPE.inset + 0.6 && c[2] > -1 && c[2] < SHAPE.rise + 1.5) fire(r);
         }
     }
 
@@ -142,7 +171,9 @@
         var ballS = ball ? dot(ball, FWD0) : -1e9;
         resetOnRestart(ball, ballS);
         consider(frames, ballS);
-        check(ball);
+        var playing = !!ball && (!window.SlopeMod || !SlopeMod.isPlaying || SlopeMod.isPlaying());
+        syncColliders(ballS, playing);
+        if (playing) check(ball);
         var keys = Object.keys(ramps), vp = SlopeCoins.camera();
         if (!keys.length || !vp) return;
         if (window.SlopeMod && SlopeMod.overMenu && SlopeMod.overMenu()) return;   // the game-over screen stays empty
@@ -193,7 +224,7 @@
     var menuBox = null;
     function setEnabled(on) {
         enabled = !!on; lsSet(KEY_ON, enabled);
-        if (!enabled) { ramps = {}; decided = {}; geometryVersion++; }
+        if (!enabled) { ramps = {}; decided = {}; lastRampS = -1e9; geometryVersion++; syncColliders(0, false); }
         if (!menuBox) menuBox = document.getElementById("hud-ramps");
         if (menuBox && menuBox.checked !== enabled) menuBox.checked = enabled;
     }
@@ -206,6 +237,7 @@
         enabled: function () { return enabled; },
         setEnabled: setEnabled,
         params: P,
+        colliderKeys: function () { return slots.map(function (r) { return r ? r.key : null; }); },
         ramps: function () { var o = []; for (var k in ramps) o.push({ key: k, s0: +ramps[k].s0.toFixed(1), fired: !!ramps[k].fired }); return o; },
         stats: function () { return { enabled: enabled, ramps: Object.keys(ramps).length, decided: Object.keys(decided).length, launches: launches, drawn: drawnLast, uploads: uploads, drawCalls: drawCalls, errors: errors, gl: !!(res && res.ok) }; }
     };
