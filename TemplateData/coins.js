@@ -170,17 +170,20 @@
             var m = o2wLast; o2wLast = null;                  // the matrix uploaded for this draw, whatever it draws
             if (!bufKind || !m) return;
             var ground = window.SlopeTrackGround, sampleGround = ground && ground.active(), watchCoins = tracking();
-            if (!sampleGround && !watchCoins) return;
+            var netherTerrain = window.SlopeNether && window.SlopeMod && SlopeMod.netherScene();
+            if (!sampleGround && !watchCoins && !netherTerrain) return;
             var s = state(ctx), tab = attribTable(s), kind = null, collider = null, buf;
             if (sampleGround) {
                 for (var a in tab) { collider = groundBuf.get(tab[a]); if (collider) break; }
                 if (!collider && s.ab) collider = groundBuf.get(s.ab);
                 if (collider) ground.observe(collider, m);
             }
-            if (!watchCoins) return;
+            if (!watchCoins && !netherTerrain) return;
             for (var a in tab) { buf = tab[a]; if (buf && (kind = bufKind.get(buf))) break; }   // the mesh is whichever attribute reads a known vertex buffer (position is not always attribute 0)
             if (!kind && s.ab) kind = bufKind.get(s.ab);
             if (!kind) return;
+            if (netherTerrain && kind !== "ball") SlopeNether.observe(kind, m);
+            if (!watchCoins) return;
             if (kind === "ball") {
                 ballPrev = ballPos; ballPos = [m[12], m[13], m[14]];
                 if (vpLast && Math.hypot(vpLast[3], vpLast[7], vpLast[11]) > 1e-6) { if (!camVP) camVP = new Float32Array(16); camVP.set(vpLast); }   // a perspective matrix: the camera that drew the ball
