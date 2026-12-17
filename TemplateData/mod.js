@@ -419,6 +419,7 @@
     var fallCommit = false, sawCity = false, lastFallDepth = null;
     function setNether(on) {
         nether = on;
+        writeFloatVar("ModNoTowers", on ? 1 : 0);
         if (window.SlopeRamps) SlopeRamps.reset();
         document.documentElement.classList.toggle("slope-nether", on);
         if (!on) { netherCarry = null; resetNetherScore = true; netherFlight = null; }
@@ -442,16 +443,19 @@
     }
     function stepDeepFall() {
         if (!ballPos || !track) return false;
-        var depth = ballPos[1] + ballPos[2], descending = lastFallDepth !== null && depth < lastFallDepth - 0.01;
-        lastFallDepth = depth;
         if (nether) {
-            // The stock trigger also handles a second fall when it can see it. A
-            // wide miss can bypass its narrow collider, so backstop actual falls.
-            if (depth < FIGURE_BASE && descending && !fallCommit) {
+            // The native kill box still catches normal falls. The backstop must
+            // measure below the local road, not below a fixed altitude: the
+            // native road can sink farther every time a new section joins.
+            var below = window.SlopeNether ? SlopeNether.trackDepth(ballPos) : null;
+            if (below !== null && below < -100 && lastFallDepth !== null && below < lastFallDepth - .01 && !fallCommit) {
                 fallCommit = true; setState("t_fallOutZone", "entered");
             }
+            lastFallDepth = below;
             return false;
         }
+        var depth = ballPos[1] + ballPos[2], descending = lastFallDepth !== null && depth < lastFallDepth - 0.01;
+        lastFallDepth = depth;
         // Keep normal physics around the playable space (including jumps, banked
         // tracks and stacked courses). Beyond it, speed up the long void descent.
         if (!fallCommit && depth < -78 && descending) {
@@ -850,7 +854,8 @@
     var G0 = -9.8100004196167, BALL_MASS = 30;
     var PITCH_SX = -0.70710678, PITCH_CX = 0.70710678;         // SpawnPos rest rotation after the scene patch: -90 degrees about x (blocks copy it)
     var H = { grav: [], spawn: [], spawnLive: -1, spawnCache: -1, rig: -1, chase: -1, ball: -1, ballCands: [], vars: {}, kill: -1 };
-    var ballPos = null, ballVel = [0, 0, 0], ballT = 0;
+    var ballPos = null, ballVel = [0, 0, 0], motion = [];
+    var VELOCITY_WINDOW = 60;    // milliseconds, several Unity physics ticks, regardless of render rate
     var CAMERA_OFFSET = [0, 3.0560860633850098, -1.2071590423583984];
     var CAMERA_ROTATION = [0.4355890154838562, 0, 0, 0.9001456499099731];
     var cameraFollowing = false;
@@ -983,7 +988,7 @@
         var u = heapU32(), f = heap32(), u16 = heapU16(); if (!u) return;
         var t0 = performance.now(), N = u.length, STEP = 1 << 15;
         var B = { g: fbits(G0), b5: fbits(5), b105: fbits(10.5), bm4: fbits(-4), one: fbits(1), b10: fbits(10), bm10: fbits(-10), b300: fbits(300) };
-        var names = ["zforce", "yforce", "SteerForceLeft", "SteerForceRight", "Score", "SpeedUpCount", "LapsComplete", "ModGeneratedLaps", "ModLayoutScore", "ModHorizon", "ModFallSignal", "ModSectionDelay", "ModQ1", "ModBuilding", "ModBuildingFlat", "ModBuildingZombie", "ModBuildingMort", "ModBuildingGandalf", "ModHold", "ModMark", "ModSpan", "ModCameraOffset", "ModQCamera", "ModCameraTick"].concat(rampColliderNames, PIECE_VARS.reduce(function (acc, v) { return acc.concat([v, v + "Flat", v + "P", v + "N"]); }, [])).filter(function (nm) { return !H.vars[nm] || !H.vars[nm].length; });
+        var names = ["zforce", "yforce", "SteerForceLeft", "SteerForceRight", "Score", "SpeedUpCount", "LapsComplete", "ModGeneratedLaps", "ModLayoutScore", "ModHorizon", "ModFallSignal", "ModNoTowers", "ModSectionDelay", "ModQ1", "ModBuilding", "ModBuildingFlat", "ModBuildingZombie", "ModBuildingMort", "ModBuildingGandalf", "ModHold", "ModMark", "ModSpan", "ModCameraOffset", "ModQCamera", "ModCameraTick"].concat(rampColliderNames, PIECE_VARS.reduce(function (acc, v) { return acc.concat([v, v + "Flat", v + "P", v + "N"]); }, [])).filter(function (nm) { return !H.vars[nm] || !H.vars[nm].length; });
         var firsts = {}; names.forEach(function (nm) { firsts[nm.charCodeAt(0)] = (firsts[nm.charCodeAt(0)] || []).concat([nm]); });
         var strs = {}, owner = {}, flags = null, found = {};
         names.forEach(function (nm) { strs[nm] = []; found[nm] = []; });
@@ -1152,14 +1157,26 @@
     }
     // Ball POV backup: when the ball's heap record is not found, take its position from the ball's draw call (coins.js).
     function povBallFallback() { var p = ballPov && window.SlopeCoins && SlopeCoins.ballPos(); if (p && isFinite(p[0])) setBallSample(p); }
+    function motionMix(dt, at60) { return 1 - Math.pow(1 - at60, dt * 60); }
     function setBallSample(p) {
-        var now = performance.now();
-        if (ballPos && ballT) {
-            var dx = p[0] - ballPos[0], dy = p[1] - ballPos[1], dz = p[2] - ballPos[2];
-            if (dx * dx + dy * dy + dz * dz > 15 * 15) ballVel = [0, 0, 0];                       // teleport (restart)
-            else { var dt = Math.min(0.1, Math.max(0.004, (now - ballT) / 1000)); ballVel = [ballVel[0] * 0.5 + dx / dt * 0.5, ballVel[1] * 0.5 + dy / dt * 0.5, ballVel[2] * 0.5 + dz / dt * 0.5]; }
+        var now = performance.now(), prev = motion[motion.length - 1];
+        ballPos = p;
+        // Several readers can call trackBall() before the same Unity update. Don't count
+        // those as new velocity samples. Never carry velocity across a restart or a stall.
+        if (prev && now - prev.t < 2) return;
+        if (!prev || now - prev.t > 250 || vlen(vsub(p, prev.p)) > 15) {
+            motion = [{ t: now, p: p }]; ballVel = [0, 0, 0]; return;
         }
-        ballPos = p; ballT = now;
+        motion.push({ t: now, p: p });
+        var cut = now - VELOCITY_WINDOW;
+        while (motion.length > 2 && motion[1].t <= cut) motion.shift();
+        var a = motion[0], b = motion[1], from = Math.max(a.t, cut);
+        if (now - from < 20) return;
+        var u = (from - a.t) / (b.t - a.t), scale = 1000 / (now - from), mix = motionMix((now - prev.t) / 1000, .5);
+        for (var j = 0; j < 3; j++) {
+            var base = a.p[j] + u * (b.p[j] - a.p[j]);
+            ballVel[j] += ((p[j] - base) * scale - ballVel[j]) * mix;
+        }
     }
 
     // ---- quaternion helpers (x, y, z, w) ---------------------------------------
@@ -1188,7 +1205,7 @@
         note("track reset" + (twistQueue.length ? " (forced " + twistQueue[0] + ")" : ""));
         if (gravityMode !== "off") planNextLap(0);
         else if (gravWritten) writeGravity(0, G0, 0);
-        ballPos = null; ballVel = [0, 0, 0]; cameraFollowing = false; povWritten = false; cameraMisses = 0; syncCrosshair(false);
+        ballPos = null; ballVel = [0, 0, 0]; motion = []; povDir = null; povTime = 0; cameraFollowing = false; povWritten = false; cameraMisses = 0; syncCrosshair(false);
         if (window.SlopeRamps && SlopeRamps.reset) SlopeRamps.reset();
         if (window.SlopeCoins) SlopeCoins.reset();   // a new run: the coins of the old course are gone with it
         writeSpawnRot(spawnQ(0)); writeQuatVar("ModQ1", spawnQ(0)); writeBlockChoice(0); writeRigQ([0, 0, 0, 1]); writeChaseLocal(0, 3.056, -1.207);
@@ -1400,16 +1417,15 @@
         if (!(z0 > 0 && z0 < 1000) || !y0 || Math.abs(y0) > 20000) { lostPushVars("stale (z " + z0 + ", y " + y0 + ")"); return false; }
         // yforce is the game's downward hold (ten times zforce, 24..110 -> 240..1100 N on 30 kg); the launch turns it
         // upward and multiplies it: upMul 4 is about 90 u/s^2 net upward, 25 u/s after a quarter second
-        boost = { z0: z0, y0: y0, target: v0 * speedMul, up: Math.max(Math.abs(y0), 600) * upMul, t0: performance.now(), maxMs: maxMs || 350, upMs: upMs || 250, frames: 0 };
+        boost = { z0: z0, y0: y0, target: v0 * speedMul, up: Math.max(Math.abs(y0), 600) * upMul, t0: performance.now(), maxMs: maxMs || 350, upMs: upMs || 250 };
         return true;
     }
     function SlopeModSpeed() { return Math.sqrt(ballVel[0] * ballVel[0] + ballVel[1] * ballVel[1] + ballVel[2] * ballVel[2]); }
     function stepBoost() {
         if (!boost) return;
         var el = performance.now() - boost.t0;
-        var fwdDone = el > boost.maxMs || (boost.frames > 2 && SlopeModSpeed() >= boost.target), upDone = el > boost.upMs;
+        var fwdDone = el > boost.maxMs || (el >= 50 && SlopeModSpeed() >= boost.target), upDone = el > boost.upMs;
         if (nether || !gameRunning || (fwdDone && upDone)) { writeFloatVar("zforce", boost.z0); writeFloatVar("yforce", boost.y0); boost = null; return; }
-        boost.frames++;
         // the shove closes the remaining speed gap in about a tenth of a second (F = m dv / dt), so a slow headless frame
         // with many physics steps inside it overshoots no more than a fast one
         var need = Math.max(0, boost.target - SlopeModSpeed()) * BALL_MASS / 0.1;
@@ -1441,6 +1457,7 @@
         if (!piecePtr && !gameRunning) writeVariants(0);  // cache the prefab table before opening play
         if (!trackReady()) { if (playing) povBallFallback(); return; }
         if (playing) trackBall();
+        if (nether) writeFloatVar("ModNoTowers", 1);
         var nowT = performance.now(); if (lastFrameT) frameDt = frameDt * 0.9 + Math.min(0.1, (nowT - lastFrameT) / 1000) * 0.1; lastFrameT = nowT;
         // Release one spawn step per frame during live play, including straight
         // tracks. Hidden stack construction still uses the original burst path.
@@ -1524,7 +1541,7 @@
     // the ball's velocity, with the course frame's "up" as its up. The camera state reads the Sphere's position
     // itself each LateUpdate, so the offset is just a lift along "up".
     var KEY_POV = "slope-mod.ballPov";
-    var ballPov = lsGet(KEY_POV) === "true", povDir = null;
+    var ballPov = lsGet(KEY_POV) === "true", povDir = null, povTime = 0;
     function povLookQ(fw, up) {               // Unity rotation whose +z is fw and +y is up (fw, up orthonormal)
         var r = [up[1] * fw[2] - up[2] * fw[1], up[2] * fw[0] - up[0] * fw[2], up[0] * fw[1] - up[1] * fw[0]];
         var m00 = r[0], m01 = up[0], m02 = fw[0], m10 = r[1], m11 = up[1], m12 = fw[1], m20 = r[2], m21 = up[2], m22 = fw[2];
@@ -1537,7 +1554,9 @@
     function povCamera(frame) {               // Unity finds the ball; JS only needs velocity for the look direction
         var up = qrot(frame, N0), sp = Math.sqrt(ballVel[0] * ballVel[0] + ballVel[1] * ballVel[1] + ballVel[2] * ballVel[2]);
         var ahead = ballPos && sp > 2 ? [ballVel[0] / sp, ballVel[1] / sp, ballVel[2] / sp] : [FWD0[0], FWD0[1], FWD0[2]];
-        povDir = povDir ? [povDir[0] * 0.8 + ahead[0] * 0.2, povDir[1] * 0.8 + ahead[1] * 0.2, povDir[2] * 0.8 + ahead[2] * 0.2] : ahead;
+        var now = performance.now(), mix = motionMix(Math.min(.1, (now - povTime) / 1000), .2);
+        povDir = povDir ? vadd(v3(povDir, 1 - mix), v3(ahead, mix)) : ahead;
+        povTime = now;
         var d = vdot(povDir, up), fw = [povDir[0] - up[0] * d, povDir[1] - up[1] * d, povDir[2] - up[2] * d];
         var n = Math.sqrt(fw[0] * fw[0] + fw[1] * fw[1] + fw[2] * fw[2]);
         if (n < 0.05) { fw = [FWD0[0], FWD0[1], FWD0[2]]; d = vdot(fw, up); fw = [fw[0] - up[0] * d, fw[1] - up[1] * d, fw[2] - up[2] * d]; n = Math.sqrt(fw[0] * fw[0] + fw[1] * fw[1] + fw[2] * fw[2]) || 1; }
@@ -1552,7 +1571,7 @@
         return [off, povLookQ(look, camUp)];
     }
     function setBallPov(on) {
-        ballPov = !!on; lsSet(KEY_POV, ballPov); povDir = null; povWritten = false; cameraMisses = 0;
+        ballPov = !!on; lsSet(KEY_POV, ballPov); povDir = null; povTime = 0; povWritten = false; cameraMisses = 0;
         syncCrosshair(false);
         var el = document.getElementById("hud-pov"); if (el) el.checked = ballPov;
     }
@@ -1738,59 +1757,81 @@
     }
     if (document.readyState === "loading") document.addEventListener("DOMContentLoaded", initFpsCounter); else initFpsCounter();
 
-    // VSync and frame cap: requestAnimationFrame is wrapped. VSync on + no cap passes straight through. Otherwise callbacks are
-    // batched (kept in order) and fired from rAF (vsync on, skipping frames to honour the cap) or from a message/timer tick
-    // (vsync off, uncapped or paced by the cap).
-    var KEY_VSYNC = "slope-mod.vsync", KEY_CAP = "slope-mod.frameCap";
-    var vsyncOn = true, capStep;                                   // VSync option removed from settings: always on
-    capStep = parseInt(lsGet(KEY_CAP), 10);
-    if (!(capStep >= 1 && capStep <= 25)) capStep = 25;            // 1..24 = 10..240 fps, 25 = unlimited
+    // Pace render callbacks separately from Unity's physics clock. With VSync off we
+    // don't wait for a display refresh; the browser still controls final compositing.
+    // Use the real clock so a paused game continues to render and can resume normally.
+    var KEY_VSYNC = "slope-mod.vsync.enabled", KEY_CAP = "slope-mod.frameCap";
+    var vsyncOn = lsGet(KEY_VSYNC) !== "0", capStep = parseInt(lsGet(KEY_CAP), 10);
+    if (!(capStep >= 1 && capStep <= 25)) capStep = 25;
+    var resetPacer;
     (function installFramePacer() {
         var rawRaf = window.requestAnimationFrame.bind(window), rawCaf = window.cancelAnimationFrame.bind(window);
-        var queue = [], nextId = 1, scheduled = false, lastRun = 0, chan = null;
+        var queue = new Map(), running = null, nextId = 1, frame = 0, timer = 0, epoch = 0, due = 0, chan = new MessageChannel();
         function interval() { return capStep >= 25 ? 0 : 1000 / (capStep * 10); }
-        function run(t) {
-            scheduled = false; lastRun = performance.now();
-            var q = queue; queue = [];
-            for (var i = 0; i < q.length; i++) { if (q[i].cb) { try { q[i].cb(t); } catch (e) { setTimeout(function (er) { throw er; }.bind(null, e), 0); } } }
-        }
-        function tickRaf(t) {
+        function deliver(t, now) {
             var iv = interval();
-            if (iv && performance.now() - lastRun < iv - 2) { rawRaf(tickRaf); return; }
-            run(t);
-        }
-        function tickFree() {
-            var iv = interval(), wait = iv ? iv - (performance.now() - lastRun) : 0;
-            if (wait > 1) { setTimeout(tickFree, wait - 1); return; }
-            run(performance.now());
+            // Carry phase through short rounding/refresh mismatches, but don't catch up by
+            // running duplicate frames after an idle tab or a long renderer stall.
+            due = !iv ? 0 : due && now - due < iv ? due + iv : now + iv;
+            var q = running = queue; queue = new Map();
+            q.forEach(function (cb) { try { cb(t); } catch (e) { setTimeout(function () { throw e; }, 0); } });
+            running = null;
+            kick();
         }
         function kick() {
-            if (scheduled) return;
-            scheduled = true;
-            if (vsyncOn) { rawRaf(tickRaf); return; }
-            if (interval()) { setTimeout(tickFree, 0); return; }
-            try {
-                if (!chan) { chan = new MessageChannel(); chan.port1.onmessage = tickFree; }
-                chan.port2.postMessage(0);
-            } catch (e) { setTimeout(tickFree, 0); }
+            if (!queue.size || frame || timer) return;
+            var generation = epoch;
+            if (vsyncOn || document.hidden) {
+                frame = rawRaf(function (t) {
+                    if (generation !== epoch) return;
+                    frame = 0;
+                    var now = realPerfNow();
+                    if (interval() && now + 0.8 < due) { kick(); return; }
+                    deliver(t, now);
+                });
+            } else if (interval()) {
+                timer = setTimeout(function () {
+                    if (generation !== epoch) return;
+                    timer = 0;
+                    var now = realPerfNow();
+                    if (now + 0.3 < due) { kick(); return; }
+                    deliver(now, now);
+                }, Math.max(0, Math.ceil(due - realPerfNow())));
+            } else {
+                // A posted message yields to input; it avoids the nested timeout's 4 ms floor.
+                timer = -1; chan.port2.postMessage(generation);
+            }
         }
+        chan.port1.onmessage = function (e) {
+            if (e.data !== epoch || timer !== -1) return;
+            timer = 0;
+            var now = realPerfNow(); deliver(now, now);
+        };
+        resetPacer = function () {
+            epoch++; due = 0;
+            if (frame) rawCaf(frame);
+            if (timer > 0) clearTimeout(timer);
+            frame = 0; timer = 0; kick();
+        };
+        document.addEventListener("visibilitychange", resetPacer);
         window.requestAnimationFrame = function (cb) {
-            if (vsyncOn && capStep >= 25 && !queue.length && !scheduled) return rawRaf(cb);
-            var id = -(nextId++);                                  // negative ids never clash with the browser's
-            queue.push({ id: id, cb: cb }); kick(); return id;
+            var id = -(nextId++); queue.set(id, cb); kick(); return id;
         };
         window.cancelAnimationFrame = function (id) {
-            if (id < 0) { for (var i = 0; i < queue.length; i++) if (queue[i].id === id) queue[i].cb = null; }
-            else rawCaf(id);
+            if (id >= 0) { rawCaf(id); return; }
+            queue.delete(id); if (running) running.delete(id);
         };
     })();
     function initFrameSettings() {
-        var box = null, cap = document.getElementById("hud-cap"), val = document.getElementById("hud-cap-val");
-        if (box) { box.checked = vsyncOn; box.addEventListener("change", function () { vsyncOn = box.checked; lsSet(KEY_VSYNC, vsyncOn ? "1" : "0"); }); }
+        var box = document.getElementById("hud-vsync"), cap = document.getElementById("hud-cap"), val = document.getElementById("hud-cap-val");
+        if (box) {
+            box.checked = vsyncOn;
+            box.addEventListener("change", function () { vsyncOn = box.checked; lsSet(KEY_VSYNC, vsyncOn ? "1" : "0"); resetPacer(); });
+        }
         if (cap) {
             var show = function () { if (val) val.textContent = capStep >= 25 ? "Unlimited" : String(capStep * 10); };
             cap.value = capStep; show();
-            cap.addEventListener("input", function () { capStep = parseInt(cap.value, 10) || 25; lsSet(KEY_CAP, capStep); show(); });
+            cap.addEventListener("input", function () { capStep = parseInt(cap.value, 10) || 25; lsSet(KEY_CAP, capStep); show(); resetPacer(); });
         }
     }
     if (document.readyState === "loading") document.addEventListener("DOMContentLoaded", initFrameSettings); else initFrameSettings();
