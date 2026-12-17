@@ -748,11 +748,23 @@
     }
     // freecam mouse look: hold the right button and drag to turn the camera (yaw about world up, pitch about the
     // camera's own right axis; Unity is left-handed, so +yaw turns right and +pitch looks down).
-    var fcDrag = false, FREECAM_LOOK = 0.25 * Math.PI / 180;   // radians per pixel
-    // while the right button is held for mouse look the cursor is hidden (class on <html>, see .fc-drag in mod.css)
+    var fcDrag = false, fcLockTarget = null, fcLocked = false, FREECAM_LOOK = 0.25 * Math.PI / 180;
     function setFcDrag(on) {
         fcDrag = !!on;
         document.documentElement.classList.toggle("fc-drag", fcDrag);
+        if (!fcDrag && fcLockTarget && document.pointerLockElement === fcLockTarget && document.exitPointerLock) document.exitPointerLock();
+    }
+    function startFcDrag() {
+        if (fcDrag) return;
+        setFcDrag(true);
+        var canvas = document.querySelector("#gameContainer canvas");
+        if (!canvas || !canvas.requestPointerLock || document.pointerLockElement) return;
+        fcLockTarget = canvas;
+        try {
+            // Request from the trusted mouse gesture; denied/unsupported browsers keep normal drag.
+            var granted = canvas.requestPointerLock();
+            if (granted && granted.catch) granted.catch(function () {});
+        } catch (e) { /* normal drag still works */ }
     }
     function turnFreecam(dx, dy) {
         if (!freecamCam || (!dx && !dy)) return;
@@ -777,15 +789,21 @@
     }
     function installFreecamMouse() {
         window.addEventListener("mousedown", function (e) {
-            if (!freecam || e.button !== 2) return;
-            setFcDrag(true); e.preventDefault(); e.stopPropagation();
+            if (!freecam || e.button !== 2 || (modMenu && modMenu.open)) return;
+            startFcDrag(); e.preventDefault(); e.stopPropagation();
         }, true);
         window.addEventListener("mousemove", function (e) {
             if (!freecam || !fcDrag) return;
-            if (!(e.buttons & 2)) { setFcDrag(false); return; }
+            if (!fcLocked && !(e.buttons & 2)) { setFcDrag(false); return; }
             turnFreecam(e.movementX || 0, e.movementY || 0);
         }, true);
         window.addEventListener("mouseup", function (e) { if (e.button === 2) setFcDrag(false); }, true);
+        document.addEventListener("pointerlockchange", function () {
+            var locked = !!fcLockTarget && document.pointerLockElement === fcLockTarget, hadLock = fcLocked;
+            fcLocked = locked;
+            if ((locked && !fcDrag) || (hadLock && !locked)) setFcDrag(false);
+        });
+        document.addEventListener("visibilitychange", function () { if (document.hidden) setFcDrag(false); });
         window.addEventListener("blur", function () { setFcDrag(false); clearFreecamKeys(); });
         window.addEventListener("keydown", function (e) {
             var k = e.key && e.key.toLowerCase(), ae = document.activeElement;
