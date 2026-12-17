@@ -255,6 +255,41 @@
     ].join("\n");
 
     var FRAG = {
+        // The Nether uses its own palette even when the user picked another light, track color or style.
+        nether: [
+            "void main() {",
+            "  vec3 c = texture2D(uTex, vUv).rgb; float d = depthAt(vUv);",
+            "  float mx = max(c.r, max(c.g, c.b)); float mn = min(c.r, min(c.g, c.b));",
+            "  vec2 uv = vUv; float haze = fbm(uv * vec2(8.0, 5.0) + vec2(uTime * 0.045, 0.0));",
+            "  float horizon = 0.43 + 0.035 * haze;",
+            "  vec3 sky = mix(vec3(0.11, 0.032, 0.058), vec3(0.46, 0.105, 0.078), (1.0 - smoothstep(0.38, 0.96, uv.y)) * (0.46 + haze * 0.54));",
+            "  if (uv.y < horizon) {",
+            "    vec2 p = vec2((uv.x - 0.5) * 3.0, 0.7) / max(0.055, horizon - uv.y);",
+            "    float lava = fbm(p * 0.80 + vec2(0.0, uTime * 0.38));",
+            "    float veins = 1.0 - smoothstep(0.016, 0.095, abs(lava - 0.49));",
+            "    vec3 sea = mix(vec3(0.34, 0.049, 0.038), vec3(0.84, 0.18, 0.038), veins * (0.55 + lava * 0.45));",
+            "    sky = mix(sky, sea, smoothstep(0.0, 0.25, horizon - uv.y));",
+            "  }",
+            "  vec2 air = uv * vec2(48.0, 24.0) + vec2(0.16, -0.52) * uTime;",
+            "  vec2 cell = floor(air); float seed = hash(cell);",
+            "  vec2 spot = vec2(seed, hash(cell + 9.0)) * 0.64 + 0.18;",
+            "  sky += vec3(0.76, 0.21, 0.045) * step(0.93, seed) * (1.0 - smoothstep(0.03, 0.072, length(fract(air) - spot)));",
+            "  bool depth = uLight.w > 0.5; bool empty = depth ? isSky(d) : mx < 0.008;",
+            "  float redLine = greenness(c) * smoothstep(0.045, 0.66, mx);",
+            "  float hazard = smoothstep(0.14, 0.8, c.r - max(c.g, c.b));",
+            "  float neutral = smoothstep(0.5, 0.97, mn);",
+            "  if (empty && mx < 0.04) { gl_FragColor = vec4(sky, 1.0); return; }",
+            "  float lz = depth && !empty ? linZ(d) : 12.0;",
+            "  vec3 w = uCamPos + uRot * viewPos(uv, lz);",
+            "  float grain = depth ? noise3(w * 1.63) : noise(uv * 260.0);",
+            "  vec3 basalt = mix(vec3(0.16, 0.032, 0.052), vec3(0.40, 0.073, 0.060), 0.55 * grain + 0.45 * lum(c));",
+            "  vec3 col = mix(basalt, vec3(1.0, 0.27, 0.095), redLine);",
+            "  col = mix(col, vec3(1.0, 0.075, 0.065), hazard);",
+            "  col = mix(col, sky, smoothstep(29.0, 160.0, lz) * (0.86 - 0.55 * redLine));",
+            "  col = mix(col, c, neutral);",
+            "  gl_FragColor = vec4(col, 1.0);",
+            "}"
+        ].join("\n"),
         // Ray Tracing (Experimental): screen-space ray-traced ambient occlusion and three bounces of diffuse light.
         // rtTrace (half size) casts 8 cosine-weighted rays per pixel through the depth buffer, each marching up to
         // 16 steps and refining its hit with a binary search: r = occlusion, gba = the light the rays hit.
@@ -785,6 +820,7 @@
     ] };
     var LIGHT_ORDER = ["normal", "sunny", "sunset", "night"];
     // White track with lighting Off: not in the menu, used in place of "normal" (it needs the depth for shadows)
+    var NETHER = { id: "nether", dir: SUN_DIR, failed: false, passes: [{ fs: "nether", in: "scene", out: "lit" }] };
     var WHITE_OFF = { id: "normal", name: "Off", dir: SUN_DIR, failed: false, passes: [{ fs: "white", in: "scene", out: "lit" }] };
 
     // ======================================================================
@@ -1242,8 +1278,10 @@
 
     function present(sceneState) {
         stats.frames++;
-        var style = STYLES[styleId], light = (lightId === "normal" && trackColor === "white") ? WHITE_OFF : LIGHTS[lightId];
-        if (rtOn && light && !light.failed) { var rl = rtLight(light); if (!rl.failed) light = rl; }
+        var nether = window.SlopeMod && SlopeMod.netherScene && SlopeMod.netherScene();
+        var style = nether ? null : STYLES[styleId];
+        var light = nether ? NETHER : (lightId === "normal" && trackColor === "white") ? WHITE_OFF : LIGHTS[lightId];
+        if (!nether && rtOn && light && !light.failed) { var rl = rtLight(light); if (!rl.failed) light = rl; }
         var wasRedirected = redirectActive && res && res.main && res.main.ok;
         var chain = enabled && gl ? buildChain(light, style) : [];
         if (!gl || (gl.isContextLost && gl.isContextLost())) { stats.passes = 0; return; }

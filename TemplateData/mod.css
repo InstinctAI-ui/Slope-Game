@@ -296,3 +296,13 @@ html, body {
 
 /* freecam: hide the cursor while right-click mouse look is held */
 .fc-drag, .fc-drag * { cursor: none !important; }
+
+/* Nether: a short cover while the next stage is built; it never intercepts input. */
+#nether-transition:not([hidden]) {
+    position: fixed; inset: 0; z-index: 10; display: grid; place-content: center;
+    justify-items: center; gap: .65rem; pointer-events: none;
+    background: radial-gradient(ellipse at 50% 65%, #5c1713 0, #290c14 42%, #130910 80%);
+    color: #ffd1a6; font: 600 15px/1.2 system-ui, sans-serif;
+}
+#nether-transition strong { color: #ff9970; font-size: clamp(24px, 6vw, 52px); letter-spacing: .16em; }
+.slope-nether .hud-gbadge { color: #ff9970; }
