@@ -12,6 +12,7 @@ parser.add_argument('--chrome')
 parser.add_argument('--url')
 parser.add_argument('--screenshots', type=Path)
 parser.add_argument('--mode', choices=['off', 'curves', 'twists', 'both'], action='append')
+parser.add_argument('--via-menu', action='store_true', help='Return to the title with the native Menu button after a Nether death')
 args = parser.parse_args()
 
 
@@ -28,6 +29,7 @@ def run(browser, url, mode, attempt):
         localStorage.setItem('slope-mod.gravity', '{mode}');
         localStorage.setItem('slope-mod.music', 'original');
         localStorage.setItem('slope-mod.ramps', 'true');
+        localStorage.setItem('slope-mod.coins', 'true');
         localStorage.setItem('slope-mod.endOnFall', 'false');
         localStorage.setItem('slope.trackColor', 'black');
         localStorage.setItem('slope-mod.style', 'classic');
@@ -98,8 +100,34 @@ def run(browser, url, mode, attempt):
     page.wait_for_function('SlopeMod.overMenu()', timeout=16000)
     assert page.evaluate('SlopeMod.stats().deaths === 1 && SlopeMod.log().filter(s => s.includes("fall -> Nether")).length === 1')
     assert not page.evaluate('SlopeMod.netherScene()')
-    page.keyboard.press('Enter')
+    disclosure = page.locator('.ai-disclosure')
+    assert not disclosure.is_visible()
+    if args.via_menu:
+        # At 800x450 the native Menu button is in the lower-left corner.
+        assert page.evaluate('SlopeMod.nether() && SlopeCoins.enabled()')
+        # The draw signature appears during the transition, before Unity's Menu button accepts input.
+        page.wait_for_function('frame => SlopeMod.frame() >= frame + 20', arg=page.evaluate('SlopeMod.frame()'))
+        for click in range(2):
+            page.mouse.click(58, 421, delay=110)
+            try:
+                page.wait_for_function("document.documentElement.classList.contains('slope-title')", timeout=3000)
+                break
+            except PlaywrightTimeoutError:
+                if click or not page.evaluate('SlopeMod.overMenu()'):
+                    if args.screenshots:
+                        page.screenshot(path=args.screenshots / f'menu-return-failed-{mode}.png')
+                    raise
+        assert disclosure.is_visible()
+        assert page.evaluate('!SlopeMod.nether() && SlopeCoins.stats().drawn === 0 && !SlopeNether.stats().chunks')
+        assert page.evaluate("(() => { const towers = SlopeMod.fsmGet('ModNoTowers'); return towers.length > 0 && towers.every(([, v]) => v === 0); })()")
+        if args.screenshots:
+            page.screenshot(path=args.screenshots / f'title-after-nether-{mode}.png')
+        # Restart with the visible native Play button, not the Enter shortcut.
+        page.mouse.click(400, 269, delay=110)
+    else:
+        page.keyboard.press('Enter')
     page.wait_for_function('SlopeMod.isPlaying() && !SlopeMod.nether() && SlopeMod.track().s > 12', timeout=16000)
+    assert not disclosure.is_visible()
     assert page.evaluate('SlopeMod.track().mode') == mode
     assert page.evaluate('SlopeMod.score()') < started['score'], page.evaluate("[SlopeMod.score(), SlopeMod.fsmGetInt('Score'), SlopeMod.log()]")
     assert not errors, errors
