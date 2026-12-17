@@ -78,6 +78,7 @@
     ];
     var GRAVITY_MODES = ["off", "curves", "twists", "both"];
     var gravityMode = (function () { var m = lsGet(KEY_GRAVITY); return GRAVITY_MODES.indexOf(m) >= 0 ? m : "off"; })();
+    var nextGravityMode = gravityMode;  // the setting applies when the next course starts
     var KEY_END_ON_FALL = "slope-mod.endOnFall";
     var endOnFall = lsGet(KEY_END_ON_FALL) !== "false";   // on by default: off parks the kill box out of reach and skips the free-fall restart
     var musicId = (function () { var id = lsGet(KEY_MUSIC); return TRACKS.some(function (t) { return t.id === id; }) ? id : "original"; })();
@@ -222,9 +223,19 @@
             var playTop = r.height * .25 + 125;
             var kept = titleMenu ? x >= .32 && x <= .68 && yPx >= playTop - 2 && yPx <= playTop + 76 :
                 ((x <= .24 || (x >= .31 && x <= .69)) && y >= .86) || (x >= .78 && y <= .10);
-            if (!kept) { event.preventDefault(); event.stopImmediatePropagation(); }
+            // Let pointer events reach the touch-to-mouse tap handler. Blocking
+            // pointerdown also cancels compatibility mousedown on real mice.
+            if (!kept || (titleMenu && type.indexOf("pointer") !== 0 && (bootPlayAt || bootPlayBlocked()))) {
+                if (kept && type === "mousedown" && event.button === 0) queueBootPlay();
+                event.preventDefault(); event.stopImmediatePropagation();
+            }
         }, true);
     });
+    window.addEventListener("keydown", function (e) {
+        if (!titleMenu || !(bootPlayAt || bootPlayBlocked()) || e.key !== "Enter" || (e.target.closest && e.target.closest("#hud"))) return;
+        e.preventDefault(); e.stopImmediatePropagation();
+        if (!e.repeat) queueBootPlay();
+    }, true);
     var openWindow = window.open;
     window.open = function (url) {
         if (typeof url === "string" && isBlocked(url)) { noteBlocked("window", url); return null; }
@@ -409,23 +420,20 @@
     function plainRestart() { setState(EVENT_MANAGER, "resetGame"); }
     function clearWorld() { setState(SPAWNER, "DestroyBlocksPool"); setState(EVENT_MANAGER, "start game"); }
     function liftBall() { setState(SPHERE, "Restart Game"); build.lastLift = frameNo; }
-    // Hidden courses are built in one frame, so they cannot follow the roll of a shaped track: the straight
-    // hidden lanes cut through the rolled live lane and wedge the ball. The stack applies on a straight track only.
-    // Hidden courses are built in one frame (flat, at the roll the spawn transform had), so on a shaped track they
-    // cut through the rolled live lane. Allowed anyway as an experiment (the stuck-ball watchdog restarts a wedged run).
-    var STACK_ON_TRACK = true;
-    function stackWanted() { return gravityMode === "off" || STACK_ON_TRACK ? stackTarget : 1; }
+    // Hidden stacks are straight and cut through a rolled lane, trapping the ball.
+    // Keep the player's chosen count for straight runs.
+    function stackWanted(mode) { return (mode || gravityMode) === "off" ? stackTarget : 1; }
     function refreshStackNote() {
         if (!stackInput) return;
-        var off = gravityMode !== "off" && stackTarget > 1 && !STACK_ON_TRACK, warn = gravityMode !== "off" && stackTarget > 1 && STACK_ON_TRACK;
-        stackInput.classList.toggle("muted", off); stackInput.classList.toggle("warn", warn);
-        stackInput.title = off ? "Courses stack only on a straight track (hidden courses cannot follow a rolled lane); this number applies again when Track is Straight" : warn ? "Experimental: stacked courses on a rolled track. The hidden courses stay straight and cut through the twists; expect wedges and falls (a stuck run restarts by itself)" : "Type a number: 1 = normal game";
+        var disabledForRoll = nextGravityMode !== "off";
+        stackInput.classList.toggle("muted", disabledForRoll); stackInput.classList.remove("warn");
+        stackInput.title = disabledForRoll ? "Rolled tracks use one course. Your count still applies on Straight." : "Type a number: 1 = normal game";
     }
     function startBuild(existing) {
         // `existing` courses are already in the world with their start section
         // at the origin (1 right after a restart, 0 after a clear); they become
         // hidden layers under the ones built here
-        build = { phase: existing > 0 ? "laps" : "course", hidden: existing, hiddenTarget: Math.max(stackWanted() - 1, 0),
+        build = { phase: existing > 0 ? "laps" : "course", hidden: existing, hiddenTarget: Math.max(stackWanted(nextGravityMode) - 1, 0),
                   laps: 0, since: frameNo, started: frameNo, tries: 0, lastLift: -1000, startSent: false };
         if (build.hidden >= build.hiddenTarget) build.phase = "settle";
         builds++; note("building " + stackWanted() + " courses from " + existing);
@@ -474,6 +482,7 @@
     }
     function requestRestart(withBeat) {
         if (restartSeq) return;
+        if (titleMenu && bootPlayBlocked()) { queueBootPlay(); return; }
         build = null; restarts++;
         restartSeq = withBeat ? { phase: "beat", since: frameNo } : { phase: "defuse", since: frameNo - DEFUSE_FRAMES, startSent: true };
         note(withBeat ? "death -> instant restart" : "R -> restart");
@@ -490,7 +499,7 @@
         // Startup waits are measured in seconds, independent of display refresh rate.
         // A suspended tab or delayed frame is not evidence that physics is stuck:
         // Unity has not had a chance to advance the ball when this callback runs.
-        if (!gameRunning || build || restartSeq || now - lastRestartAt < STUCK_GRACE_MS || document.hidden || gap > STUCK_MAX_GAP_MS || (stackWanted() <= 1 && gravityMode === "off")) { stuck.pos = null; return; }
+        if (!gameRunning || build || restartSeq || (gravityMode !== "off" && !rollTrackReady()) || now - lastRestartAt < STUCK_GRACE_MS || document.hidden || gap > STUCK_MAX_GAP_MS || (stackWanted() <= 1 && gravityMode === "off")) { stuck.pos = null; return; }
         trackBall(); var p = ballPos; if (!p) return;
         var sNow = vdot(p, FWD0);
         // End Game on Fall off: a ball falling fast is not wedged, even though it makes no progress along the course
@@ -723,6 +732,7 @@
         document.documentElement.classList.toggle("slope-menu", titleMenu || overMenu);
         document.documentElement.classList.toggle("slope-title", titleMenu);
         if (freecam && fcFrozen) { try { holdFreecam(); } catch (e) { /* never break the game loop */ } requestAnimationFrame(frameLoop); return; }
+        stepBootPlay();
         try { examineFrame(draws); } catch (e) { /* never break the game loop */ }
         try { syncBuilding(); } catch (e) { /* diagnostics only */ }
         try { stepAhead(); } catch (e) { /* never break the game loop */ }
@@ -963,12 +973,43 @@
     // whatever is still missing, every few seconds, until it is all there.
     var rediscoverTries = 0;
     function rediscoverIfMissing() {
-        var missing = !trackReady() || !(H.vars.zforce && H.vars.zforce.length) || !(H.vars.yforce && H.vars.yforce.length) || (ballPov && !cameraVarsLive());
+        var missing = !rollTrackReady() || !(H.vars.zforce && H.vars.zforce.length) || !(H.vars.yforce && H.vars.yforce.length) || (ballPov && !cameraVarsLive());
         if (!missing || rediscoverTries >= 40) return;
         rediscoverTries++;
         setTimeout(discoverHeap, 3000);
     }
     function trackReady() { return H.grav.length > 0 && H.spawn.length > 0 && H.rigCands && H.rigCands.length > 0 && H.chase >= 0; }
+    function rollTrackReady() {
+        return trackReady() && H.ballCands.length > 0 && piecePtr &&
+            ["ModHold", "ModMark", "ModSpan", "ModQ1", "zforce", "yforce"].every(function (v) { return H.vars[v] && H.vars[v].length; });
+    }
+    // The spawner and the ball must be located at their known menu poses.
+    // Starting the first run while the scan is still on those records makes
+    // both move. Later scans may miss them entirely or pick an unrelated object.
+    var bootPlayAt = 0, bootPlayExpired = false;
+    function bootPlayBlocked() { return !bootPlayExpired && !rollTrackReady(); }
+    function trackNotice(text, clearMs) {
+        var el = document.getElementById("track-start-status");
+        if (!el) return;
+        el.textContent = text; el.hidden = !text;
+        if (clearMs) setTimeout(function () { if (el.textContent === text) el.hidden = true; }, clearMs);
+    }
+    function queueBootPlay() {
+        if (bootPlayAt) return;
+        bootPlayAt = performance.now();
+        trackNotice("Getting the track ready…");
+    }
+    function stepBootPlay() {
+        if (!titleMenu || !bootPlayAt) return;
+        if (!rollTrackReady()) {
+            if (performance.now() - bootPlayAt < 12000) return;
+            bootPlayExpired = true;
+            trackNotice(nextGravityMode === "off" ? "" : "Track shaping couldn't load. Playing straight this run.", 5000);
+        } else trackNotice("");
+        bootPlayAt = 0;
+        keyEvent("keydown", "Enter", 13);
+        setTimeout(function () { keyEvent("keyup", "Enter", 13); }, 100);
+    }
     function resolveRig() {                   // the rig's rotation record is unique; its position is derived from the ball below
         if (H.rig < 0 && H.rigCands && H.rigCands.length) { H.rig = H.rigCands[H.rigCands.length - 1]; note("rig record " + H.rig); }
     }
@@ -1056,9 +1097,13 @@
     function vlen(a) { return Math.sqrt(vdot(a, a)); }
     // ---- per-run track state -------------------------------------------------
     function resetTrackRun() {
+        gravityMode = rollTrackReady() ? nextGravityMode : "off";
         track = { jobs: [], sections: [], roll: 0, lastS: 0, lastL: 0, lastDir: 0, twistedUntil: -1e9, flatUntil: -1e9, lastSpawn: null, moving: false, stillFrames: 0, laps: 0, camQ: [0, 0, 0, 1], dApplied: [0, 0, 0], fallFrames: 0, lastPlanS: -1000 };
         note("track reset" + (twistQueue.length ? " (forced " + twistQueue[0] + ")" : ""));
+        if (gravityMode !== "off") planNextLap(0);
+        else if (gravWritten) writeGravity(0, G0, 0);
         ballPos = null; ballVel = [0, 0, 0]; cameraFollowing = false; writeFloatVar("ModCameraTick", 0);
+        if (window.SlopeRamps && SlopeRamps.reset) SlopeRamps.reset();
         if (window.SlopeCoins) SlopeCoins.reset();   // a new run: the coins of the old course are gone with it
         writeSpawnRot(spawnQ(0)); writeQuatVar("ModQ1", spawnQ(0)); writeBlockChoice(0); writeRigQ([0, 0, 0, 1]); writeChaseLocal(0, 3.056, -1.207);
     }
@@ -1111,8 +1156,9 @@
         if (sEnd < track.lastPlanS + 20) return;   // the spawner idling where it already planned (start of a run)
         track.lastPlanS = sEnd; track.laps++;
         if (twistQueue.length) { step = twistQueue.shift(); at = TWIST_AT; }
+        else if (currentJob()) return;  // one roll at a time; long curves can span several laps
         else if (mode === "twists" || (mode === "both" && Math.random() < 0.5)) {
-            if (Math.random() < 0.7) { step = Math.random() < 0.5 ? -90 : 90; at = TWIST_AT; }
+            step = Math.random() < 0.5 ? -90 : 90; at = TWIST_AT;
         } else if (mode === "curves" || mode === "both") {
             step = (Math.random() < 0.5 ? -1 : 1) * (120 + Math.random() * 120); at = CURVE_AT; kind = "curve";
         }
@@ -1132,7 +1178,7 @@
         var gamePos = vsub(sp, track.dApplied);                  // where the game itself has put the spawn point
         if (!track.lastSpawn) {
             track.lastSpawn = gamePos; track.lastS = vdot(gamePos, FWD0);
-            if (vlen(gamePos) > 1) { track.moving = true; track.stillFrames = 7; }   // already built: treat as a chain at rest
+            if (track.lastS > 1) { track.moving = true; track.stillFrames = 7; }   // already built: treat as a chain at rest
             return;
         }
         var sNow = vdot(gamePos, FWD0);
@@ -1159,7 +1205,7 @@
             if (dir) track.twistedUntil = Math.max(track.twistedUntil, sNow + spanL);          // what overlaps a twisted piece twists too...
             else if (spanL > 0) track.flatUntil = Math.max(track.flatUntil, sNow + spanL);     // ...and what overlaps a flat one stays flat
             var a1 = a0 + dir * RATE_U * floorL, fr = frameAxes(a0);
-            if (sNow > track.lastS) track.sections.push({ s0: sNow, s1: sNow + floorL, a0: a0, a1: a1, lat: vdot(gamePos, fr.xh) + LANE_HALF * fr.xh[0] });   // lane centre = game spawn line + 5 along world x, along the piece's lateral axis
+            if (sNow > track.lastS && floorL > 0) track.sections.push({ s0: sNow, s1: sNow + floorL, a0: a0, a1: a1, lat: vdot(gamePos, fr.xh) + LANE_HALF * fr.xh[0] });   // lane centre = game spawn line + 5 along world x, along the piece's lateral axis
             writeSpawnRot(spawnQ(a0)); writeQuatVar("ModQ1", spawnQ(a0)); writeVariants(dir);
             var d = v3(vsub(fr.xh, [1, 0, 0]), -LANE_HALF), dd = vsub(d, track.dApplied);
             if (vlen(dd) > 1e-4) { shiftSpawnBy(dd); track.dApplied = d; }
@@ -1286,6 +1332,7 @@
         applyEndOnFall();                  // always: the saved "End Game on Fall" setting must hold from the first run after a reload
         if (playing) checkCameraVars();    // always: Ball POV must find its camera variables after a reload too
         syncCrosshair(playing);
+        if (!piecePtr && !gameRunning) writeVariants(0);  // cache the prefab table before opening play
         if (!trackReady()) { if (playing && (ballPov || cameraFollowing)) { povBallFallback(); followCamera([0, 0, 0, 1]); } return; }   // POV needs only the camera variables
         if (playing) trackBall();
         var nowT = performance.now(); if (lastFrameT) frameDt = frameDt * 0.9 + Math.min(0.1, (nowT - lastFrameT) / 1000) * 0.1; lastFrameT = nowT;
@@ -1296,6 +1343,7 @@
         setSectionDelay(0);                                          // ...and the mod releases one step per frame (the step re-arms before any further update)
         if (playing) resolveRig();
         if (gravityMode === "off" || !playing || !track) {
+            if (gravBadge && gravBadge.textContent) { gravBadge.textContent = ""; gravBadge.classList.remove("on"); }
             if (playing && (cameraFollowing || (ballPov && ballPos))) followCamera([0, 0, 0, 1]);
             if (gravWritten) writeGravity(0, G0, 0);
             if (autopilot && playing && gravityMode === "off") { trackBall(); if (ballPos) { var wantS = ballPos[0] > 5.6 ? "ArrowLeft" : ballPos[0] < 4.4 ? "ArrowRight" : null; if (wantS !== autoKey) { if (autoKey) keyEvent("keyup", autoKey, autoKey === "ArrowLeft" ? 37 : 39); if (wantS) keyEvent("keydown", wantS, wantS === "ArrowLeft" ? 37 : 39); autoKey = wantS; } } }   // test: straight-lane autopilot
@@ -1305,7 +1353,7 @@
         trackBall(); watchSpawner();
         if (H.spawnLive < 0) return;                                       // not until the live spawn record has shown itself
         parkKillZone(true);                                                // the kill box is a child of the spawner and would rotate into the lane
-        if (!ballPos || H.rig < 0) return;
+        if (!ballPos) return;
         var sb = vdot(ballPos, FWD0), th = sectionRollAt(sb), fr = frameAxes(th);
         stepAutopilot(sb, fr);
         // fell off: moving fast along the frame's "down" for a while (the kill box is parked)
@@ -1421,8 +1469,8 @@
 
     function setGravityMode(m) {
         if (GRAVITY_MODES.indexOf(m) < 0) m = "off";
-        gravityMode = m; lsSet(KEY_GRAVITY, m); refreshStackNote();
-        if (m === "off") { writeGravity(0, G0, 0); writeSpawnRot(spawnQ(0)); writeQuatVar("ModQ1", spawnQ(0)); writeBlockChoice(0); writeRigQ([0, 0, 0, 1]); parkKillZone(!endOnFall); if (gravBadge) { gravBadge.textContent = ""; gravBadge.classList.remove("on"); } }
+        nextGravityMode = m; lsSet(KEY_GRAVITY, m); refreshStackNote();
+        if (gameRunning && m !== gravityMode) trackNotice("Track change applies to the next run. Press R to restart now.", 4500);
     }
     ["keydown", "keyup"].forEach(function (type) {
         window.addEventListener(type, function (e) {
@@ -1810,7 +1858,7 @@
         onGameReady: function () {
             gameReadyAt = Date.now();
             startedAt = Date.now();
-            setTimeout(discoverHeap, 300);
+            setTimeout(discoverHeap, 0);
             setInterval(syncTrail, 500);
             tickTimer();
             showHud();

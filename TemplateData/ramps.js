@@ -7,7 +7,7 @@
  * drawn into the game's frame (SlopeShaders.onScene, depth-tested like the coins), while the launch is a separate timed write of
  * the game's own push variables (SlopeMod.boost: zforce forward until the speed reaches the target, yforce upward).
  * Which blocks get a ramp is a hash of the block's key, so a ramp stays where it was first seen; a block under a
- * tunnel, a rolled block, or one too close to the ball or to the previous ramp never gets one.
+ * tunnel, or one too close to the ball or to the previous ramp never gets one.
  *
  * API: window.SlopeRamps = { enabled, setEnabled, stats, ramps, params }.
  */
@@ -30,28 +30,47 @@
     // ------------------------------------------------------------------ choosing and laying out the ramps
     var FWD0 = [0, -0.70710678, 0.70710678];
     function laneCoords(fr, wp) { var d = sub(wp, fr.org); return [dot(d, fr.right), dot(d, fr.fwd), dot(d, fr.up)]; }
-    function rolled(fr) { return Math.abs(fr.right[1]) > 0.08 || Math.abs(fr.right[2]) > 0.08; }   // the lane's "right" leaves the world x axis once the course rolls
+    function supportsRamp(f) { return f.kind === "slope" || f.kind === "slopeP" || f.kind === "slopeN"; }
+    function rampFrame(f) {
+        if (f.kind === "slope") return f;  // rigid blocks may already have a non-zero roll
+        // Fit the existing rigid collider at the center of the wedge's footprint.
+        // Keep the lane center fixed, then let the foot sit slightly inside the
+        // twisted floor so neither edge makes a step the ball can snag on.
+        var sign = f.kind === "slopeP" ? 1 : -1;
+        var rate = 4.5 * Math.PI / 180 / BLOCK;
+        var angle = sign * rate * (SHAPE.top + SHAPE.foot) / 2, c = Math.cos(angle), s = Math.sin(angle);
+        var sink = (5 - SHAPE.inset) * Math.sin(rate * (SHAPE.top - SHAPE.foot) / 2) + 0.02;
+        var r = f.right.map(function (v, i) { return c * v + s * f.up[i]; });
+        var u = f.up.map(function (v, i) { return c * v - s * f.right[i]; });
+        var org = f.org.map(function (v, i) { return v + 5 * (f.right[i] - r[i]) - sink * u[i]; });
+        return { key: f.key, kind: f.kind, org: org, right: r, up: u, fwd: f.fwd };
+    }
     function consider(frames, ballS) {
-        var cands = frames.filter(function (f) { return f.lane && f.kind === "slope" && !f.hidden && !rolled(f); });
+        var cands = frames.filter(function (f) { return f.lane && supportsRamp(f) && !f.hidden; });
         cands.sort(function (a, b) { return dot(a.org, FWD0) - dot(b.org, FWD0); });
         for (var i = 0; i < cands.length; i++) {
             var f = cands[i]; if (decided[f.key] !== undefined) continue;
             var s0 = dot(f.org, FWD0);
             if (s0 < ballS + P.minAhead) { decided[f.key] = false; continue; }                  // already on top of the ball when first seen: no surprise ramps
             if (s0 < P.minS) { decided[f.key] = false; continue; }                             // not in or right after the start tunnel
-            var mid = [f.org[0] + f.fwd[0] * 7 + f.up[0], f.org[1] + f.fwd[1] * 7 + f.up[1], f.org[2] + f.fwd[2] * 7 + f.up[2]];
+            var mid = f.org.map(function (v, i) { return v + 5 * f.right[i] + SHAPE.foot * f.fwd[i] + f.up[i]; });
             if (SlopeCoins.underTunnel && SlopeCoins.underTunnel(mid)) { decided[f.key] = false; continue; }   // no ramp under a roof
             var want = (hash(f.key) % P.every) === 0 && s0 - lastRampS >= P.minGap * BLOCK;   // the v75 rule: hashed choice, min gap
             decided[f.key] = want;
-            if (want) { lastRampS = s0; ramps[f.key] = makeRamp(f); geometryVersion++; if (window.SlopeCoins && SlopeCoins.muteBlock) SlopeCoins.muteBlock(f.key); }
+            if (want) { lastRampS = s0; ramps[f.key] = makeRamp(rampFrame(f)); geometryVersion++; if (window.SlopeCoins && SlopeCoins.muteBlock) SlopeCoins.muteBlock(f.key); }
         }
     }
     // A new run puts the ball back at the start, but lastRampS still held the previous run's last ramp far down the
     // course, so the min-gap rule refused every ramp until the ball passed that point again (ramps only on run one).
     var prevBallS = null;
+    function resetCourse() {
+        if (Object.keys(ramps).length) geometryVersion++;
+        lastRampS = -1e9; ramps = {}; decided = {}; prevBallS = null;
+        syncColliders(0, false);
+    }
     function resetOnRestart(ball, ballS) {
         if (!ball) return;
-        if (prevBallS !== null && ballS < prevBallS - 4 * BLOCK) { lastRampS = -1e9; ramps = {}; decided = {}; geometryVersion++; }
+        if (prevBallS !== null && ballS < prevBallS - 4 * BLOCK) resetCourse();
         prevBallS = ballS;
     }
     function makeRamp(f) {
@@ -237,6 +256,8 @@
         enabled: function () { return enabled; },
         setEnabled: setEnabled,
         params: P,
+        reset: resetCourse,
+        frames: function () { return Object.keys(ramps).map(function (k) { return ramps[k].fr; }); },
         colliderKeys: function () { return slots.map(function (r) { return r ? r.key : null; }); },
         ramps: function () { var o = []; for (var k in ramps) o.push({ key: k, s0: +ramps[k].s0.toFixed(1), fired: !!ramps[k].fired }); return o; },
         stats: function () { return { enabled: enabled, ramps: Object.keys(ramps).length, decided: Object.keys(decided).length, launches: launches, drawn: drawnLast, uploads: uploads, drawCalls: drawCalls, errors: errors, gl: !!(res && res.ok) }; }
