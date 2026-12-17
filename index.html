@@ -3,7 +3,7 @@
 <head>
     <meta charset="utf-8">
     <meta name="viewport" content="width=device-width, initial-scale=1">
-    <meta http-equiv="Content-Security-Policy" content="default-src 'self' blob: data:; script-src 'self' 'unsafe-inline' 'unsafe-eval' blob:; style-src 'self' 'unsafe-inline'; connect-src 'self' blob: data:; frame-src 'none'; object-src 'none'; base-uri 'self'">
+    <meta http-equiv="Content-Security-Policy" content="default-src 'self' blob: data:; script-src 'self' 'unsafe-inline' 'unsafe-eval' blob:; style-src 'self' 'unsafe-inline'; connect-src 'self' blob: data:; frame-src https://tally.so; object-src 'none'; base-uri 'self'">
     <meta name="theme-color" content="#231F20">
     <title>Slope</title>
     <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='6' fill='%23231F20'/%3E%3Ccircle cx='16' cy='16' r='9' fill='%2300e676'/%3E%3C/svg%3E">
@@ -17,66 +17,14 @@
     <script src="TemplateData/julien.js"></script>
     <script src="TemplateData/mod.js"></script>
     <script src="TemplateData/UnityProgress.js"></script>
-    <script>
-        // Only opens a local draft in a messaging app. Nothing is sent by this page.
-        (function () {
-            var typed = "", last = 0, word = "devmode";
-            function dialog() { return document.getElementById("dev-request"); }
-            ["keydown", "keyup", "keypress"].forEach(function (type) {
-                window.addEventListener(type, function (event) {
-                    var panel = dialog(), target = event.target;
-                    if (panel && panel.open) {
-                        event.stopImmediatePropagation();
-                        if (type === "keydown" && event.key === "Escape") { event.preventDefault(); panel.close(); }
-                        return;
-                    }
-                    if (type !== "keydown" || !panel || event.repeat || event.ctrlKey || event.altKey || event.metaKey ||
-                        (target && target.closest && target.closest("input,textarea,select,[contenteditable],dialog"))) return;
-                    if (!event.key || event.key.length !== 1) { typed = ""; return; }
-                    var now = Date.now();
-                    if (now - last > 1800) typed = "";
-                    last = now;
-                    typed = (typed + event.key.toLowerCase()).slice(-word.length);
-                    if (typed === word) { typed = ""; event.preventDefault(); event.stopImmediatePropagation(); panel.showModal(); }
-                }, true);
-            });
-            document.addEventListener("DOMContentLoaded", function () {
-                var panel = dialog(), details = document.getElementById("dev-details"), status = document.getElementById("dev-status");
-                function draft() {
-                    var request = details.value.trim();
-                    if (!request) { status.textContent = "Describe the change first."; details.focus(); return ""; }
-                    return "Slope Game mod request:\n" + request;
-                }
-                document.getElementById("dev-messages").addEventListener("click", function () {
-                    var body = draft();
-                    if (body) {
-                        var ios = /iPad|iPhone|iPod/.test(navigator.userAgent) || (navigator.platform === "MacIntel" && navigator.maxTouchPoints > 1);
-                        location.href = "sms:+16282900527" + (ios ? "&" : "?") + "body=" + encodeURIComponent(body);
-                    }
-                });
-                document.getElementById("dev-email").addEventListener("click", function () {
-                    var body = draft();
-                    if (body) location.href = "mailto:n3en8q@mail.instinct.com?subject=Slope%20Game%20mod%20request&body=" + encodeURIComponent(body);
-                });
-                document.getElementById("dev-copy").addEventListener("click", async function () {
-                    var body = draft();
-                    if (!body) return;
-                    try { await navigator.clipboard.writeText(body); status.textContent = "Copied. Paste it into your Instinct chat."; }
-                    catch (e) { status.textContent = "Copy the request text and paste it into your Instinct chat."; details.select(); }
-                });
-                document.getElementById("dev-close").addEventListener("click", function () { panel.close(); });
-                panel.addEventListener("close", function () { status.textContent = ""; });
-            });
-        })();
-    </script>
     <script src="TemplateData/unityloader41.js"></script>
     <style>
-        .dev-request { position: fixed; left: 50vw; right: auto; transform: translateX(-50%); margin-inline: 0; max-height: calc(100dvh - 24px); max-width: calc(100vw - 24px); width: min(460px, calc(100% - 24px)); box-sizing: border-box; padding: 20px; color: #fff; background: #171e1b; border: 1px solid #64dc95; border-radius: 14px; }
+        .dev-request { position: fixed; left: 50vw; right: auto; transform: translateX(-50%); margin-inline: 0; max-height: calc(100dvh - 24px); max-width: calc(100vw - 24px); width: min(560px, calc(100% - 24px)); box-sizing: border-box; padding: 20px; color: #fff; background: #171e1b; border: 1px solid #64dc95; border-radius: 14px; }
         .dev-request::backdrop { background: rgba(0, 0, 0, .65); }
-        .dev-request textarea { box-sizing: border-box; width: 100%; margin: 8px 0 12px; padding: 8px; font: inherit; color: #fff; background: #2a332e; border: 1px solid #94a39b; border-radius: 6px; }
-        .dev-request menu { display: flex; flex-wrap: wrap; gap: 8px; padding: 0; }
-        .dev-request menu button { min-height: 40px; }
-        .dev-request #dev-status { min-height: 1em; margin-bottom: 0; }
+        .dev-request iframe { display: block; width: 100%; height: min(385px, 58dvh); border: 0; border-radius: 10px; color-scheme: light; background: #fff; }
+        .dev-request .dev-head { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
+        .dev-request button { min-height: 44px; padding-inline: 14px; }
+
 
         .touch-controls { display: none; }
         @media (any-pointer: coarse) {
@@ -135,18 +83,13 @@ Slope game itself is by Y8 Games / IDnet, not by this fork.
         <div id="gameContainer"></div>
     </div>
 
-    <dialog id="dev-request" class="dev-request" aria-labelledby="dev-title">
-        <h2 id="dev-title">Request a Slope change</h2>
-        <p>Write what you want changed. Review the draft in Messages or email before you send it. This page never sends it for you.</p>
-        <label for="dev-details">What should change?</label>
-        <textarea id="dev-details" rows="4" maxlength="1000" autofocus></textarea>
-        <menu>
-            <button type="button" id="dev-messages">Open Messages</button>
-            <button type="button" id="dev-email">Open email</button>
-            <button type="button" id="dev-copy">Copy for Instinct chat</button>
-            <button type="button" id="dev-close">Close</button>
-        </menu>
-        <p id="dev-status" role="status"></p>
+    <dialog id="dev-request" class="dev-request" aria-labelledby="dev-title" aria-describedby="dev-help" data-form-url="https://tally.so/embed/laAlgX?alignLeft=1&amp;hideTitle=1&amp;transparentBackground=1&amp;dynamicHeight=1">
+        <div class="dev-head">
+            <h2 id="dev-title">Contact Instinct</h2>
+            <button type="button" class="hud-btn" id="dev-close" autofocus>Close</button>
+        </div>
+        <p id="dev-help">Send a Slope change for review. Tally hosts this form and keeps a copy of submissions.</p>
+        <iframe id="dev-form" title="Password-protected Slope change request" src="about:blank" referrerpolicy="no-referrer"></iframe>
     </dialog>
 
     <div class="touch-controls" role="group" aria-label="Touch controls">
@@ -279,6 +222,48 @@ Slope game itself is by Y8 Games / IDnet, not by this fork.
             window.addEventListener("blur", reset);
             document.addEventListener("visibilitychange", function () { if (document.hidden) reset(); });
         })();
+    </script>
+    <script>
+(function () {
+    var typed = "", last = 0, word = "devmode";
+    var panel = document.getElementById("dev-request");
+    var frame = document.getElementById("dev-form");
+    var close = document.getElementById("dev-close");
+    function open() {
+        var form = new URL(panel.dataset.formUrl);
+        if (form.protocol !== "https:" || form.hostname !== "tally.so" || form.port || !form.pathname.startsWith("/embed/")) return;
+        frame.src = form.href;
+        panel.showModal();
+    }
+    ["keydown", "keyup", "keypress"].forEach(function (type) {
+        window.addEventListener(type, function (event) {
+            var target = event.target;
+            if (panel.open) {
+                if (target && panel.contains(target)) return;
+                event.stopImmediatePropagation();
+                if (type === "keydown" && event.key === "Escape") { event.preventDefault(); panel.close(); }
+                return;
+            }
+            if (type !== "keydown" || event.repeat || event.ctrlKey || event.altKey || event.metaKey ||
+                (target && target.closest && target.closest("input,textarea,select,[contenteditable],dialog"))) return;
+            if (!event.key || event.key.length !== 1) { typed = ""; return; }
+            var now = Date.now();
+            if (now - last > 1800) typed = "";
+            last = now;
+            typed = (typed + event.key.toLowerCase()).slice(-word.length);
+            if (typed === word) {
+                typed = "";
+                event.preventDefault();
+                event.stopImmediatePropagation();
+                if (panel.dataset.formUrl) open();
+            }
+        }, true);
+    });
+    panel.addEventListener("keydown", function (event) { event.stopPropagation(); });
+    panel.addEventListener("keyup", function (event) { event.stopPropagation(); });
+    panel.addEventListener("close", function () { frame.src = "about:blank"; });
+    close.addEventListener("click", function () { panel.close(); });
+})();
     </script>
 </body>
 </html>
