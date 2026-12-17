@@ -71,7 +71,7 @@
     </script>
     <script src="TemplateData/unityloader41.js"></script>
     <style>
-        .dev-request { width: min(460px, calc(100% - 24px)); box-sizing: border-box; padding: 20px; color: #fff; background: #171e1b; border: 1px solid #64dc95; border-radius: 14px; }
+        .dev-request { position: fixed; left: 50vw; right: auto; transform: translateX(-50%); margin-inline: 0; max-height: calc(100dvh - 24px); max-width: calc(100vw - 24px); width: min(460px, calc(100% - 24px)); box-sizing: border-box; padding: 20px; color: #fff; background: #171e1b; border: 1px solid #64dc95; border-radius: 14px; }
         .dev-request::backdrop { background: rgba(0, 0, 0, .65); }
         .dev-request textarea { box-sizing: border-box; width: 100%; margin: 8px 0 12px; padding: 8px; font: inherit; color: #fff; background: #2a332e; border: 1px solid #94a39b; border-radius: 6px; }
         .dev-request menu { display: flex; flex-wrap: wrap; gap: 8px; padding: 0; }
@@ -219,6 +219,34 @@ Slope game itself is by Y8 Games / IDnet, not by this fork.
         });
         SlopePerformance.attach(gameInstance.Module.canvas);
         SlopeMod.init(gameInstance);
+        // The legacy Unity menu expects a mouse click. Forward a short tap,
+        // but leave vertical swipes to the browser and never convert a drag.
+        (function () {
+            var canvas = gameInstance.Module.canvas, tap = null;
+            function emit(type, point, buttons) {
+                canvas.dispatchEvent(new MouseEvent(type, {
+                    bubbles: true, cancelable: true, view: window,
+                    clientX: point.x, clientY: point.y, button: 0, buttons: buttons, detail: 1
+                }));
+            }
+            canvas.addEventListener("pointerdown", function (e) {
+                if (e.pointerType !== "touch" || !e.isPrimary) return;
+                e.preventDefault();
+                tap = { id: e.pointerId, x: e.clientX, y: e.clientY, time: performance.now() };
+            });
+            canvas.addEventListener("pointermove", function (e) {
+                if (tap && e.pointerId === tap.id && Math.hypot(e.clientX - tap.x, e.clientY - tap.y) > 10) tap = null;
+            });
+            canvas.addEventListener("pointercancel", function () { tap = null; });
+            canvas.addEventListener("pointerup", function (e) {
+                if (!tap || e.pointerId !== tap.id) return;
+                var point = tap; tap = null;
+                if (Math.hypot(e.clientX - point.x, e.clientY - point.y) > 10 || performance.now() - point.time > 400) return;
+                emit("mousemove", point, 0);
+                emit("mousedown", point, 1);
+                setTimeout(function () { emit("mouseup", point, 0); emit("click", point, 0); }, 75);
+            });
+        })();
         // Translate touch steering to the same key events Unity already uses.
         (function () {
             var releases = [];
