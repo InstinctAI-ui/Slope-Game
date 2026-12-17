@@ -79,8 +79,6 @@
     var GRAVITY_MODES = ["off", "curves", "twists", "both"];
     var gravityMode = (function () { var m = lsGet(KEY_GRAVITY); return GRAVITY_MODES.indexOf(m) >= 0 ? m : "off"; })();
     var nextGravityMode = gravityMode;  // the setting applies when the next course starts
-    var KEY_END_ON_FALL = "slope-mod.endOnFall";
-    var endOnFall = lsGet(KEY_END_ON_FALL) !== "false";   // on by default: off parks the kill box out of reach and skips the free-fall restart
     var musicId = (function () { var id = lsGet(KEY_MUSIC); return TRACKS.some(function (t) { return t.id === id; }) ? id : "original"; })();
 
     function themeSetting(name) { var saved = lsGet("slope-mod." + name); return saved === null ? musicId === "billie" : saved === "true"; }
@@ -412,6 +410,38 @@
     var build = null;
     // restart: null | { phase: "beat" | "defuse" | "clear", since }
     var restartSeq = null;
+    var nether = false, netherCarry = null, resetNetherScore = false;
+    function setNether(on) {
+        nether = on;
+        if (window.SlopeRamps) SlopeRamps.reset();
+        document.documentElement.classList.toggle("slope-nether", on);
+        var banner = document.getElementById("nether-transition");
+        if (banner) banner.hidden = !on;
+        if (!on) { netherCarry = null; resetNetherScore = true; }
+    }
+    function enterNether(nativeFall) {
+        if (nether || restartSeq || build) return;
+        netherCarry = readTrackCounter("Score");
+        setNether(true);
+        // Do not change nextGravityMode or the saved settings. Straight takes effect before building new pieces.
+        gravityMode = "off";
+        if (nativeFall) gameRunning = false;   // the fall-out FSM already sent the stock death event
+        requestRestart(false, true);
+        if (nativeFall) {
+            plainRestart();   // cancel Unity's queued game-over before clearing the old course
+            restartSeq.since = frameNo; restartSeq.startSent = false;
+        }
+        note("fall -> Nether, score " + netherCarry);
+    }
+    function consumeFallSignal() {
+        var u = heapU32(), objs = H.vars.ModFallSignal, triggered = false;
+        if (!u || !varKlass.int || !objs) return false;
+        for (var i = 0; i < objs.length; i++) {
+            var a = objs[i], at = (a + 24) >> 2;
+            if (u[a >> 2] === varKlass.int && u[at] === 1) { triggered = true; u[at] = 0; }
+        }
+        return triggered;
+    }
 
     function setState(obj, state) {
         if (!game || typeof game.SendMessage !== "function") return false;
@@ -422,7 +452,7 @@
     function liftBall() { setState(SPHERE, "Restart Game"); build.lastLift = frameNo; }
     // Hidden stacks are straight and cut through a rolled lane, trapping the ball.
     // Keep the player's chosen count for straight runs.
-    function stackWanted(mode) { return (mode || gravityMode) === "off" ? stackTarget : 1; }
+    function stackWanted(mode) { return !nether && (mode || gravityMode) === "off" ? stackTarget : 1; }
     function refreshStackNote() {
         if (!stackInput) return;
         var disabledForRoll = nextGravityMode !== "off";
@@ -446,6 +476,14 @@
     function finishBuild(how) {
         note("stack of " + (build.hidden + 1) + " " + how + " in " + (frameNo - build.started) + " frames");
         build = null;
+        if (nether) {
+            if (netherCarry !== null) {
+                writeScore(netherCarry, false);
+                netherCarry = null;
+            }
+            var banner = document.getElementById("nether-transition");
+            if (banner) banner.hidden = true;
+        }
     }
     function stepBuild(restarted) {
         if (build.phase === "course") {
@@ -480,12 +518,13 @@
             startBuild(0);
         }
     }
-    function requestRestart(withBeat) {
+    function requestRestart(withBeat, keepNether) {
         if (restartSeq) return;
+        if (nether && !keepNether) setNether(false);
         if (titleMenu && bootPlayBlocked()) { queueBootPlay(); return; }
         build = null; restarts++;
         restartSeq = withBeat ? { phase: "beat", since: frameNo } : { phase: "defuse", since: frameNo - DEFUSE_FRAMES, startSent: true };
-        note(withBeat ? "death -> instant restart" : "R -> restart");
+        if (!keepNether) note(withBeat ? "death -> instant restart" : "R -> restart");
     }
 
     // A ball that cannot move forward never dies: wedged between two stacked courses at a section drop (the ball sits
@@ -502,9 +541,8 @@
         if (!gameRunning || build || restartSeq || (gravityMode !== "off" && !rollTrackReady()) || now - lastRestartAt < STUCK_GRACE_MS || document.hidden || gap > STUCK_MAX_GAP_MS || (stackWanted() <= 1 && gravityMode === "off")) { stuck.pos = null; return; }
         trackBall(); var p = ballPos; if (!p) return;
         var sNow = vdot(p, FWD0);
-        // End Game on Fall off: a ball falling fast is not wedged, even though it makes no progress along the course
-        if (!endOnFall && stuck.last && gap > 0 && Math.hypot(p[0] - stuck.last[0], p[1] - stuck.last[1], p[2] - stuck.last[2]) * 1000 / gap > 15) { stuck.sRef = sNow; stuck.sSince = now; stuck.since = now; }
-        stuck.last = p.slice();
+        // A ball in free fall needs the fall handler, not the low-progress restart.
+        if (track && track.fallSince) { stuck.pos = null; return; }
         if (!stuck.pos) { stuck.pos = p.slice(); stuck.since = now; stuck.sRef = sNow; stuck.sSince = now; return; }
         if (Math.abs(p[1] - stuck.pos[1]) > 0.05 || Math.abs(p[2] - stuck.pos[2]) > 0.05) { stuck.pos = p.slice(); stuck.since = now; }   // any forward or vertical movement resets; sideways alone does not
         if (sNow - stuck.sRef > CREEP_UNITS) { stuck.sRef = sNow; stuck.sSince = now; }
@@ -516,12 +554,20 @@
         for (var i = 0; i < draws.length; i++) if (draws[i] === COURSE_BATCH) c++;
         lastCourseCount = c;
         var wasRunning = gameRunning;
-        var restarted = musicStarted; if (restarted) { lastRestart = frameNo; lastRestartAt = performance.now(); gameRunning = true; resetTrackRun(); }
+        var restarted = musicStarted;
+        if (restarted) {
+            if (nether && !restartSeq && !build && !wasRunning) setNether(false);
+            lastRestart = frameNo; lastRestartAt = performance.now(); gameRunning = true; resetTrackRun();
+            if (resetNetherScore && !restartSeq) { writeScore(0, false); resetNetherScore = false; }
+        }
         var died = musicStopped && !musicStarted && frameNo - lastRestart > RESTART_GRACE;
         if (died) gameRunning = false;                 // (the skyline draw count is not used here: the camera may simply be looking away)
         musicStopped = musicStarted = false;
 
-        if (restartSeq) {
+        var nativeFall = consumeFallSignal();
+        if (nativeFall && !nether && !build && !restartSeq && !restarted && (wasRunning || gameRunning)) {
+            enterNether(true);
+        } else if (restartSeq) {
             stepRestart();
         } else if (build) {
             stepBuild(restarted);
@@ -546,7 +592,7 @@
             if (!(p0 && pz && pm && readGoVar("ModBuilding") === p0)) return;   // not discovered yet, or not the layout we expect
             buildingPtr = { original: p0, aria: pz, billie: pm, sax: pg || p0 }; note("building prefabs: flat " + p0 + " zombie " + pz + " mort " + pm + " gandalf " + pg);
         }
-        var want = mortEnabled ? buildingPtr.billie : musicId === "aria" ? buildingPtr.aria : musicId === "sax" ? buildingPtr.sax : buildingPtr.original;
+        var want = nether ? buildingPtr.original : mortEnabled ? buildingPtr.billie : musicId === "aria" ? buildingPtr.aria : musicId === "sax" ? buildingPtr.sax : buildingPtr.original;
         if (want !== buildingWritten) { writeGoVar("ModBuilding", want); buildingWritten = want; }
     }
     // ---- pause (T): freezes Unity's main loop (Emscripten Module.pauseMainLoop), suspends the game's WebAudio
@@ -870,7 +916,7 @@
     var RAMP_COLLIDER_COUNT = 4;  // matches tools/patch_ramp_colliders.py
     var rampColliderNames = [];
     for (var rc = 0; rc < RAMP_COLLIDER_COUNT; rc++) rampColliderNames.push("ModRampPosition" + rc, "ModQRamp" + rc);
-    function varKind(nm) { return /^(?:ModCamera(?:Offset|Position)|ModRampPosition[0-3])$/.test(nm) ? "vec3" : /^ModQ/.test(nm) ? "quat" : /^Mod(Block|Building|Tw)/.test(nm) ? "go" : /^(Score|SpeedUpCount|LapsComplete|ModGeneratedLaps|ModLayoutScore|ModHorizon)$/.test(nm) ? "int" : "float"; }
+    function varKind(nm) { return /^(?:ModCamera(?:Offset|Position)|ModRampPosition[0-3])$/.test(nm) ? "vec3" : /^ModQ/.test(nm) ? "quat" : /^Mod(Block|Building|Tw)/.test(nm) ? "go" : /^(Score|SpeedUpCount|LapsComplete|ModGeneratedLaps|ModLayoutScore|ModHorizon|ModFallSignal)$/.test(nm) ? "int" : "float"; }
     function learnKlasses(found) {
         var u = heapU32(), f = heap32(); if (!u) return;
         if (!varKlass.float) varKlass.float = majorityKlass(["zforce", "yforce", "SteerForceLeft", "SteerForceRight"].reduce(function (acc, nm) { return acc.concat(liveOnly(found[nm] || H.vars[nm] || [])); }, []));
@@ -901,7 +947,7 @@
         var u = heapU32(), f = heap32(), u16 = heapU16(); if (!u) return;
         var t0 = performance.now(), N = u.length, STEP = 1 << 15;
         var B = { g: fbits(G0), b5: fbits(5), b105: fbits(10.5), bm4: fbits(-4), one: fbits(1), b10: fbits(10), bm10: fbits(-10), b300: fbits(300) };
-        var names = ["zforce", "yforce", "SteerForceLeft", "SteerForceRight", "Score", "SpeedUpCount", "LapsComplete", "ModGeneratedLaps", "ModLayoutScore", "ModHorizon", "ModSectionDelay", "ModQ1", "ModBuilding", "ModBuildingFlat", "ModBuildingZombie", "ModBuildingMort", "ModBuildingGandalf", "ModHold", "ModMark", "ModSpan", "ModCameraOffset", "ModQCamera", "ModCameraTick"].concat(rampColliderNames, PIECE_VARS.reduce(function (acc, v) { return acc.concat([v, v + "Flat", v + "P", v + "N"]); }, [])).filter(function (nm) { return !H.vars[nm] || !H.vars[nm].length; });
+        var names = ["zforce", "yforce", "SteerForceLeft", "SteerForceRight", "Score", "SpeedUpCount", "LapsComplete", "ModGeneratedLaps", "ModLayoutScore", "ModHorizon", "ModFallSignal", "ModSectionDelay", "ModQ1", "ModBuilding", "ModBuildingFlat", "ModBuildingZombie", "ModBuildingMort", "ModBuildingGandalf", "ModHold", "ModMark", "ModSpan", "ModCameraOffset", "ModQCamera", "ModCameraTick"].concat(rampColliderNames, PIECE_VARS.reduce(function (acc, v) { return acc.concat([v, v + "Flat", v + "P", v + "N"]); }, [])).filter(function (nm) { return !H.vars[nm] || !H.vars[nm].length; });
         var firsts = {}; names.forEach(function (nm) { firsts[nm.charCodeAt(0)] = (firsts[nm.charCodeAt(0)] || []).concat([nm]); });
         var strs = {}, owner = {}, flags = null, found = {};
         names.forEach(function (nm) { strs[nm] = []; found[nm] = []; });
@@ -1100,9 +1146,9 @@
     function vlen(a) { return Math.sqrt(vdot(a, a)); }
     // ---- per-run track state -------------------------------------------------
     function resetTrackRun() {
-        gravityMode = rollTrackReady() ? nextGravityMode : "off";
+        gravityMode = !nether && rollTrackReady() ? nextGravityMode : "off";
         if (window.SlopeTrackGround) SlopeTrackGround.reset(gravityMode !== "off");
-        track = { jobs: [], sections: [], roll: 0, lastS: 0, lastL: 0, lastDir: 0, twistedUntil: -1e9, flatUntil: -1e9, lastSpawn: null, moving: false, stillFrames: 0, laps: 0, camQ: [0, 0, 0, 1], dApplied: [0, 0, 0], fallFrames: 0, lastPlanS: -1000 };
+        track = { jobs: [], sections: [], roll: 0, lastS: 0, lastL: 0, lastDir: 0, twistedUntil: -1e9, flatUntil: -1e9, lastSpawn: null, moving: false, stillFrames: 0, laps: 0, camQ: [0, 0, 0, 1], dApplied: [0, 0, 0], fallSince: 0, fallDistance: 0, lastPlanS: -1000 };
         note("track reset" + (twistQueue.length ? " (forced " + twistQueue[0] + ")" : ""));
         if (gravityMode !== "off") planNextLap(0);
         else if (gravWritten) writeGravity(0, G0, 0);
@@ -1209,7 +1255,7 @@
             if (dir) track.twistedUntil = Math.max(track.twistedUntil, sNow + spanL);          // what overlaps a twisted piece twists too...
             else if (spanL > 0) track.flatUntil = Math.max(track.flatUntil, sNow + spanL);     // ...and what overlaps a flat one stays flat
             var a1 = a0 + dir * RATE_U * floorL, fr = frameAxes(a0);
-            if (sNow > track.lastS && floorL > 0) track.sections.push({ s0: sNow, s1: sNow + floorL, a0: a0, a1: a1, lat: vdot(gamePos, fr.xh) + LANE_HALF * fr.xh[0] });   // lane centre = game spawn line + 5 along world x, along the piece's lateral axis
+            if (sNow > track.lastS && floorL > 0) track.sections.push({ s0: sNow, s1: sNow + floorL, a0: a0, a1: a1, center: vadd(gamePos, [LANE_HALF, 0, 0]), lat: vdot(gamePos, fr.xh) + LANE_HALF * fr.xh[0] });   // lane centre = game spawn line + 5 along world x, along the piece's lateral axis
             writeSpawnRot(spawnQ(a0)); writeQuatVar("ModQ1", spawnQ(a0)); writeVariants(dir);
             var d = v3(vsub(fr.xh, [1, 0, 0]), -LANE_HALF), dd = vsub(d, track.dApplied);
             if (vlen(dd) > 1e-4) { shiftSpawnBy(dd); track.dApplied = d; }
@@ -1310,7 +1356,7 @@
         if (!discover) discoverHeap();
     }
     function startBoost(speedMul, upMul, maxMs, upMs) {
-        if (!gameRunning || boost) return false;
+        if (nether || !gameRunning || boost) return false;
         var zs = livePushVars("zforce"), ys = livePushVars("yforce");
         if (!zs.length || !ys.length) { lostPushVars("missing"); return false; }
         H.vars.zforce = zs; H.vars.yforce = ys;
@@ -1326,7 +1372,7 @@
         if (!boost) return;
         var el = performance.now() - boost.t0;
         var fwdDone = el > boost.maxMs || (boost.frames > 2 && SlopeModSpeed() >= boost.target), upDone = el > boost.upMs;
-        if (!gameRunning || (fwdDone && upDone)) { writeFloatVar("zforce", boost.z0); writeFloatVar("yforce", boost.y0); boost = null; return; }
+        if (nether || !gameRunning || (fwdDone && upDone)) { writeFloatVar("zforce", boost.z0); writeFloatVar("yforce", boost.y0); boost = null; return; }
         boost.frames++;
         // the shove closes the remaining speed gap in about a tenth of a second (F = m dv / dt), so a slow headless frame
         // with many physics steps inside it overshoots no more than a fast one
@@ -1356,7 +1402,6 @@
     }
     function stepTrack(playing) {
         stepBoost();                       // always: a boost left running while the track was not ready blocked every later launch
-        applyEndOnFall();                  // always: the saved "End Game on Fall" setting must hold from the first run after a reload
         if (!piecePtr && !gameRunning) writeVariants(0);  // cache the prefab table before opening play
         if (!trackReady()) { if (playing) povBallFallback(); return; }
         if (playing) trackBall();
@@ -1368,10 +1413,10 @@
         setSectionDelay(0);                                          // ...and the mod releases one step per frame (the step re-arms before any further update)
         if (playing) resolveRig();
         if (gravityMode === "off" || !playing || !track) {
-            if (gravBadge && gravBadge.textContent) { gravBadge.textContent = ""; gravBadge.classList.remove("on"); }
+            setTrackBadge(nether && playing ? "Nether" : "");
             if (gravWritten) writeGravity(0, G0, 0);
             if (autopilot && playing && gravityMode === "off") { trackBall(); if (ballPos) { var wantS = ballPos[0] > 5.6 ? "ArrowLeft" : ballPos[0] < 4.4 ? "ArrowRight" : null; if (wantS !== autoKey) { if (autoKey) keyEvent("keyup", autoKey, autoKey === "ArrowLeft" ? 37 : 39); if (wantS) keyEvent("keydown", wantS, wantS === "ArrowLeft" ? 37 : 39); autoKey = wantS; } } }   // test: straight-lane autopilot
-            if (track && gravityMode === "off") { writeSpawnRot(spawnQ(0)); writeQuatVar("ModQ1", spawnQ(0)); writeBlockChoice(0); writeRigQ([0, 0, 0, 1]); parkKillZone(!endOnFall); if (vlen(track.dApplied) > 0) { shiftSpawnBy(v3(track.dApplied, -1)); track.dApplied = [0, 0, 0]; } }
+            if (track && gravityMode === "off") { writeSpawnRot(spawnQ(0)); writeQuatVar("ModQ1", spawnQ(0)); writeBlockChoice(0); writeRigQ([0, 0, 0, 1]); parkKillZone(false); if (vlen(track.dApplied) > 0) { shiftSpawnBy(v3(track.dApplied, -1)); track.dApplied = [0, 0, 0]; } }
             return;
         }
         trackBall(); watchSpawner();
@@ -1380,8 +1425,15 @@
         if (!ballPos) return;
         var sb = vdot(ballPos, FWD0), th = sectionRollAt(sb), fr = frameAxes(th);
         stepAutopilot(sb, fr);
-        // fell off: moving fast along the frame's "down" for a while (the kill box is parked)
-        if (-vdot(ballVel, fr.n) > 70) { if (++track.fallFrames > 45 && endOnFall && !restartSeq && !build) { note("free fall at s=" + sb.toFixed(0) + ", restarting"); requestRestart(true); return; } } else track.fallFrames = 0;
+        // Rolled courses have no safe native fall box. A normal jump, bank or lane offset
+        // stays close to the longitudinal track axis. An accelerating ball well outside
+        // that envelope for several physics ticks has fallen away, even on a wall or ceiling.
+        var sec = sectionAt(sb), offAxis = vsub(ballPos, sec ? sec.center : [LANE_HALF, 0, 0]);
+        var fallDistance = Math.hypot(offAxis[0], vdot(offAxis, N0));
+        if (fallDistance > 36) {
+            if (!track.fallSince) { track.fallSince = nowT; track.fallDistance = fallDistance; }
+            if (nowT - track.fallSince > 220 && fallDistance > track.fallDistance + 4) { enterNether(false); return; }
+        } else track.fallSince = 0;
         // The section roll is a good camera/air frame, but it ignores banks built into the
         // mesh and the small facets of a twist. Use the actual supporting collider's
         // bank when grounded, rotating about the same downhill axis to preserve speed.
@@ -1400,37 +1452,22 @@
         track.camQ = fr.R.slice();
         var deg = Math.round(rollAt(sb) * 180 / Math.PI), rolling = rollingAt(sb);
         var label = rolling ? "rolling " + deg + "°" : (deg % 360 === 0 ? "" : deg + "°");
-        if (gravBadge && gravBadge.textContent !== label) { gravBadge.textContent = label; gravBadge.classList.toggle("on", !!label); }
+        setTrackBadge(label);
         return fr.R;
     }
-    // The fall-out kill box hangs under the spawner; with the spawner rolled it would cut through the lane.
-    // While a track mode runs it is parked far below (the free-fall watchdog restarts the run instead).
+    function setTrackBadge(label) {
+        if (gravBadge && gravBadge.textContent !== label) { gravBadge.textContent = label; gravBadge.classList.toggle("on", !!label); }
+    }
+    // The fall-out box hangs under the spawner; with the spawner rolled it can cut through the lane.
+    // Straight tracks (including the Nether) leave it at its native position.
     function parkKillZone(park) {
         var f = heap32(); if (!f) return;
         if (H.kill < 0) return;                                            // found by discoverHeap (-2: not there)
-        f[H.kill + 1] = park ? (endOnFall ? -5000 : -1e6) : -5.15;
-    }
-    // Every frame, in a plain (gravity off) game, keep the kill box where the saved setting wants it. This does not
-    // wait for trackReady(): a reload with the setting off used to leave the box in place until it was toggled.
-    // A kill box record that no longer looks like one (moved or freed) is looked up again, at most every 3 s.
-    var killRescanAt = 0, killRescans = 0;
-    function applyEndOnFall() {
-        if (gravityMode !== "off") return;                                 // track modes park it themselves
-        var f = heap32(); if (!f) return;
-        var a = H.kill, now = performance.now();
-        if (a >= 0 && (Math.abs(f[a] - 0.125) > 0.01 || Math.abs(f[a + 2] - 18.779) > 0.01)) { H.kill = a = -1; }
-        if (a < 0) {
-            if (!endOnFall && !discover && now > killRescanAt && killRescans < 40 && gameReadyAt) { killRescanAt = now + 3000; killRescans++; H.kill = -1; discoverHeap(); }
-            return;
+        var a = H.kill;
+        if (Math.abs(f[a] - 0.125) < 0.01 && Math.abs(f[a + 2] - 18.779) < 0.01) {
+            var want = park ? -5000 : -5.15;
+            if (Math.abs(f[a + 1] - want) > 0.01) f[a + 1] = want;
         }
-        var want = endOnFall ? -5.15 : -1e6;
-        if (Math.abs(f[a + 1] - want) > 0.01) f[a + 1] = want;
-    }
-    // "End Game on Fall" (settings): off keeps a run going after the ball leaves the track.
-    function setEndOnFall(on) {
-        endOnFall = !!on; lsSet(KEY_END_ON_FALL, endOnFall);
-        parkKillZone(gravityMode !== "off" || !endOnFall);
-        var el = document.getElementById("hud-endfall"); if (el) el.checked = endOnFall;
     }
     // "Always Show Speed Trail" (settings): tools/patch_trail.py gave the Sphere FSM a ModTrailAlways bool and
     // states that keep the speed-up trail on. The FSM keeps the bool across restarts; it is sent only during a
@@ -1594,6 +1631,18 @@
             if (v >= 0) best = best === null ? v : Math.max(best, v);
         }
         return best;
+    }
+    function writeScore(n, relative) {
+        // Coins and the Nether carry share the game's own FsmInt score.
+        var u = heapU32(), objs = H.vars.Score;
+        if (!u || !varKlass.int || !objs || !gameRunning) return 0;
+        var changed = 0;
+        for (var i = 0; i < objs.length; i++) {
+            var a = objs[i], k = (a + 24) >> 2;
+            if (u[a >> 2] !== varKlass.int) continue;
+            u[k] = Math.max(0, (relative ? u[k] | 0 : 0) + (n | 0)); changed++;
+        }
+        return changed;
     }
     function stepAhead() {
         var u = heapU32(), objs = H.vars.ModHorizon;
@@ -1776,15 +1825,13 @@
         paused: function () { return paused; },
         isPlaying: function () { return gameRunning && !build && !restartSeq; },
         speed: function () { return Math.sqrt(ballVel[0] * ballVel[0] + ballVel[1] * ballVel[1] + ballVel[2] * ballVel[2]); },
-        score: function () { var u = heapU32(), objs = H.vars.Score || []; if (!u || !objs.length) return null; var best = 0; for (var i = 0; i < objs.length; i++) { var v = u[(objs[i] + 24) >> 2] | 0; if (v > best) best = v; } return best; },
+        score: function () { return readTrackCounter("Score"); },
+        nether: function () { return nether; },
+        netherScene: function () { return nether && !build && !restartSeq && !overMenu && !titleMenu; },
         moveRampCollider: moveRampCollider,
         boost: startBoost,                     // boost(speedMul, upMul, maxMs, upMs): the super ramps' launch (TemplateData/ramps.js)
         boosting: function () { return !!boost; },
-        addScore: function (n) {               // the game's own score counter (FsmInt "Score"): coins count like lane blocks
-            var u = heapU32(), objs = H.vars.Score || []; if (!u || !objs.length || !gameRunning) return 0;
-            for (var i = 0; i < objs.length; i++) { var k = (objs[i] + 24) >> 2; u[k] = Math.max(0, (u[k] | 0) + (n | 0)); }
-            return objs.length;
-        },   // units/s, for speed-driven styles (shaders.js)
+        addScore: function (n) { return writeScore(n, true); },
         spawnTrace: function () { return spawnTrace.slice(); },
         profileScans: function () { var r = {}, t; t = performance.now(); findTriple(0, G0, 0); r.triple = Math.round(performance.now() - t); t = performance.now(); nearSeqMulti([[[PITCH_SX, 0, 0, PITCH_CX], 3e-4], [[0, 0, 0, 1, 5, 6.482, -4.737, 1, 1, 1], 2e-3], [[0.43559, 0, 0, 0.90015, 0, 3.056, -1.207, 1, 1, 1], 3e-4]]); r.near3 = Math.round(performance.now() - t); t = performance.now(); nearSeq([PITCH_SX, 0, 0, PITCH_CX], 3e-4); r.near1 = Math.round(performance.now() - t); t = performance.now(); ["zforce", "yforce", "SteerForceLeft", "SteerForceRight", "ModSectionDelay"].forEach(findStringObjects); r.strings5 = Math.round(performance.now() - t); t = performance.now(); findFsmFloatsMulti(["zforce", "yforce", "SteerForceLeft", "SteerForceRight", "ModSectionDelay"]); r.multi = Math.round(performance.now() - t); return r; },
         fsmGet: function (name) { var f = heap32(); return varObjects(name, findFsmFloats(name)).map(function (a) { return [a, f[(a + 24) >> 2]]; }); },
@@ -1809,7 +1856,7 @@
                 modMenu.addEventListener("close", function () { if (modMenu.open) return; menuButton.setAttribute("aria-expanded", "false"); menuButton.focus(); showHud(); });
                 modMenu.addEventListener("click", function (e) { if (e.target === modMenu) { var r = modMenu.getBoundingClientRect(); if (e.clientX < r.left || e.clientX > r.right || e.clientY < r.top || e.clientY > r.bottom) modMenu.close(); } });
             }
-            [["hud-mort", mortEnabled, setMort], ["hud-julien", julienEnabled, setJulien], ["hud-endfall", endOnFall, setEndOnFall], ["hud-trail", alwaysTrail, setAlwaysTrail], ["hud-pov", ballPov, setBallPov]].forEach(function (item) {
+            [["hud-mort", mortEnabled, setMort], ["hud-julien", julienEnabled, setJulien], ["hud-trail", alwaysTrail, setAlwaysTrail], ["hud-pov", ballPov, setBallPov]].forEach(function (item) {
                 var el = document.getElementById(item[0]); if (!el) return;
                 el.checked = item[1]; el.addEventListener("change", function () { item[2](el.checked); });
             });

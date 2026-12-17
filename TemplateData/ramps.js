@@ -181,7 +181,7 @@
     }
     function onScene(h) {
         drawnLast = 0;
-        if (!enabled || !window.SlopeCoins || !SlopeCoins.frames) return;
+        if (!enabled || (window.SlopeMod && SlopeMod.nether && SlopeMod.nether()) || !window.SlopeCoins || !SlopeCoins.frames) return;
         var frames = SlopeCoins.frames(), live = {};
         for (var i = 0; i < frames.length; i++) live[frames[i].key] = true;
         for (var k in ramps) if (!live[k]) { delete ramps[k]; geometryVersion++; }                       // the block was passed and despawned

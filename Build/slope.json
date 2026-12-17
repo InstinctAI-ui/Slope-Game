@@ -1,7 +1,7 @@
 {
 "companyName": "IDnet",
 "productName": "Slope",
-"dataUrl": "slope_data.unityweb?v=render-distance-layout",
+"dataUrl": "slope_data.unityweb?v=nether-fall-signal",
 "wasmCodeUrl": "slope_wasmcode.unityweb",
 "wasmFrameworkUrl": "slope_wasmframework.unityweb",
 "asmCodeUrl": "slope_code.unityweb",
