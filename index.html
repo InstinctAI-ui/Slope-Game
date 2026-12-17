@@ -59,7 +59,13 @@
             }
             .slope-menu .touch-controls { top: calc(100dvh - 102px); }
             .slope-menu .touch-controls button { visibility: hidden; }
+            /* The title's swipe hint must not cover the Unity Play button in landscape. */
+            .slope-title .touch-controls { top: calc(100dvh - max(12px, env(safe-area-inset-bottom))); }
+            .slope-title .touch-scroll { pointer-events: none; }
             :fullscreen .touch-scroll { visibility: hidden; }
+        }
+        @media (any-pointer: coarse) and (max-height: 340px) {
+            .slope-title .touch-scroll { visibility: hidden; }
         }
     </style>
 </head>
