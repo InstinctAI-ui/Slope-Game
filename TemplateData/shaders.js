@@ -230,6 +230,21 @@
         "}",
         "float rtShadowAt(vec2 uv) { return rtFilter(uTex2, uv, 1.0); }",
         "float rtAoAt(vec2 uv) { return 1.0 - 0.8 * rtFilter(uTex3, uv, 2.0); }",
+        "vec3 worldLighting(vec3 c, float lz, bool hotWorld) {",
+        "  if (uQ.y < 0.5 && !rtMode()) return c;",
+        "  float ao = rtMode() ? rtAoAt(vUv) : 1.;",
+        "  if (uQ.y < 0.5) return c * mix(.56, 1., ao);",
+        "  vec3 P = viewPos(vUv, lz), N = normalAt(vUv, P), L = normalize(uLight.xyz);",
+        "  float ndl = max(0., dot(N, L)), sh = 1.;",
+        "  if (ndl > .01 && lz < 720.) {",
+        "    float traced = rtMode() ? rtShadowAt(vUv) : shadowRay(P, N, L, 2.0);",
+        "    sh = mix(traced, 1., smoothstep(450., 720., lz));",
+        "  }",
+        "  vec3 amb = uQ.y < 1.5 ? vec3(.61,.66,.74) : uQ.y < 2.5 ? vec3(.39,.32,.40) : vec3(.29,.34,.51);",
+        "  vec3 direct = uQ.y < 1.5 ? vec3(.60,.55,.45) : uQ.y < 2.5 ? vec3(1.22,.60,.34) : vec3(.36,.46,.68);",
+        "  vec3 factor = amb * ao + direct * ndl * sh;",
+        "  return c * (hotWorld ? mix(factor,vec3(1.),.27) : factor);",
+        "}",
         // screen-space ambient occlusion: 10 samples in the normal's hemisphere, occluded where the depth buffer is in front of them
         "float ssao(vec2 uv, vec3 P, vec3 N) {",
         "  float r = clamp(0.035 * -P.z, 0.35, 2.5); float occ = 0.0; float ang = hash(floor(uv * uRes)) * 6.2832;",
@@ -255,13 +270,17 @@
     ].join("\n");
 
     var FRAG = {
-        // The Nether uses its own palette even when the user picked another light, track color or style.
+        // Dimension passes keep the voxel palette and shade the same depth texture as
+        // the track. In particular, bright biome blocks are diffuse, not neon emitters.
         nether: [
             "void main() {",
             "  vec4 sampleColor = texture2D(uTex, vUv); vec3 c = sampleColor.rgb; float d = depthAt(vUv);",
             "  float mx = max(c.r, max(c.g, c.b)); float mn = min(c.r, min(c.g, c.b));",
             "  vec2 uv = vUv; float haze = fbm(uv * vec2(8.0, 5.0) + vec2(uTime * 0.045, 0.0));",
             "  vec3 sky = mix(vec3(0.11, 0.032, 0.058), vec3(0.46, 0.105, 0.078), (1.0 - smoothstep(0.38, 0.96, uv.y)) * (0.46 + haze * 0.54));",
+            "  if (uQ.y > 2.5) sky *= vec3(.61,.65,.88);",
+            "  else if (uQ.y > 1.5) sky *= vec3(1.12,.81,.70);",
+            "  else if (uQ.y > .5) sky *= vec3(1.25,1.18,1.24);",
             "  vec2 air = uv * vec2(48.0, 24.0) + vec2(0.16, -0.52) * uTime;",
             "  vec2 cell = floor(air); float seed = hash(cell);",
             "  vec2 spot = vec2(seed, hash(cell + 9.0)) * 0.64 + 0.18;",
@@ -276,12 +295,13 @@
             "    float mark = sampleColor.a * 255.; bool terrain = uQ.x > .5 && !empty && mark > .6 && mark < 2.4;",
             "    if (terrain) {",
             "      float glow = step(1.5, mark);",
-            "      col = c;",
-            "      col = mix(col, sky, smoothstep(52., 280., lz) * (0.65 - glow * 0.32));",
+            "      col = depth ? mix(worldLighting(c, lz, true), c, glow) : c;",
+            "      col = mix(col, sky, smoothstep(65., 1730., lz) * (0.83 - glow * 0.36));",
             "    } else {",
             "      col = mix(c * vec3(1.08, 0.49, 0.43), vec3(1., 0.31, 0.105), redLine);",
             "      col = mix(col, vec3(1., 0.075, 0.065), hazard);",
-            "      col = mix(col, sky, smoothstep(45., 220., lz) * (0.63 - 0.44 * redLine));",
+            "      if (depth && !empty) col = mix(worldLighting(col, lz, true), col, max(redLine, hazard));",
+            "      col = mix(col, sky, smoothstep(70., 1560., lz) * (0.77 - 0.44 * redLine));",
             "      col = mix(col, c, neutral);",
             "    }",
             "  }",
@@ -319,13 +339,22 @@
             "void main() {",
             "  vec4 sampleColor = texture2D(uTex, vUv); vec3 c = sampleColor.rgb; float d = depthAt(vUv);",
             "  vec3 sky = mix(vec3(.76,.89,.99),vec3(.29,.63,.93),smoothstep(.04,.96,vUv.y));",
+            "  if (uQ.y > 2.5) sky = mix(vec3(.18,.23,.44),vec3(.025,.04,.14),vUv.y);",
+            "  else if (uQ.y > 1.5) {",
+            "    sky = mix(vec3(.97,.54,.36),vec3(.27,.15,.47), smoothstep(.08,.97,vUv.y));",
+            "    vec2 sd = (vUv-uLightUV.xy)*vec2(uRes.x/uRes.y,1.);",
+            "    sky += vec3(.5,.32,.12)*(1.-smoothstep(.023,.08,length(sd)));",
+            "  } else if (uQ.y > .5) sky = mix(sky,vec3(.48,.66,.91),.23);",
             "  bool depth = uLight.w > .5; bool empty = depth ? isSky(d) : max(c.r,max(c.g,c.b)) < .006;",
             "  float mark = sampleColor.a * 255.; bool terrain = uQ.x > .5 && !empty && mark > .6 && mark < 2.4;",
             "  vec3 col = sky;",
             "  if (!empty || max(c.r,max(c.g,c.b)) > .04) {",
             "    float lz=depth&&!empty?linZ(d):12.;",
-            // Keep Unity's original track and hazard colors. Only tagged scenery gets the distance haze.
-            "    col = terrain ? mix(c,sky,smoothstep(46.,250.,lz)*.76) : c;",
+            // Tagged voxel scenery receives shadows even when its base color is
+            // brighter than the neon threshold of the standard lighting pass.
+            "    float neon = terrain ? 0. : smoothstep(.14,.5,max(c.r,max(c.g,c.b)));",
+            "    col = depth && !empty ? mix(worldLighting(c,lz,false), c, neon) : c;",
+            "    if (terrain) col = mix(col,sky,smoothstep(65.,1740.,lz)*.88);",
             "  }",
             "  float t=smoothstep(0.,1.,uP.x);",
             "  vec3 flash=mix(vec3(.29,.105,.47),vec3(.65,.37,.83),clamp(vUv.y,0.,1.));",
@@ -862,8 +891,16 @@
     ] };
     var LIGHT_ORDER = ["normal", "sunny", "sunset", "night"];
     // White track with lighting Off: not in the menu, used in place of "normal" (it needs the depth for shadows)
-    var OVERWORLD = { id: "overworld", dir: SUN_DIR, failed: false, passes: [{ fs: "overworld", in: "scene", out: "lit" }] };
-    var NETHER = { id: "nether", dir: SUN_DIR, failed: false, passes: [{ fs: "nether", in: "scene", out: "lit" }] };
+    var WORLD_LIGHTS = {};
+    function worldLight(world, mode) {
+        var key = world + "-" + mode;
+        if (!WORLD_LIGHTS[key]) {
+            var base = LIGHTS[mode] || LIGHTS.normal;
+            WORLD_LIGHTS[key] = { id: key, dir: base.dir || SUN_DIR, fixedUV: base.fixedUV, failed: false,
+                passes: [{ fs: world, in: "scene", out: "lit" }] };
+        }
+        return WORLD_LIGHTS[key];
+    }
     var WHITE_OFF = { id: "normal", name: "Off", dir: SUN_DIR, failed: false, passes: [{ fs: "white", in: "scene", out: "lit" }] };
 
     // ======================================================================
@@ -1327,9 +1364,11 @@
         var portalBlend = window.SlopeMod ? SlopeMod.portalBlend() : 1;
         var over = portalBlend < 1 || (window.SlopeMod && SlopeMod.overworldScene());
         var customWorld = nether || over;
-        var style = customWorld ? null : STYLES[styleId];
-        var light = over ? OVERWORLD : nether ? NETHER : (lightId === "normal" && trackColor === "white") ? WHITE_OFF : LIGHTS[lightId];
-        if (!customWorld && rtOn && light && !light.failed) { var rl = rtLight(light); if (!rl.failed) light = rl; }
+        var transitioning = !!flight || portalBlend < 1;
+        var mode = enabled && !transitioning ? lightId : "normal";
+        var style = enabled && !transitioning ? STYLES[styleId] : null;
+        var light = customWorld ? worldLight(over ? "overworld" : "nether", mode) : (lightId === "normal" && trackColor === "white") ? WHITE_OFF : LIGHTS[lightId];
+        if (enabled && !transitioning && rtOn && light && !light.failed) { var rl = rtLight(light); if (!rl.failed) light = rl; }
         var wasRedirected = redirectActive && res && res.main && res.main.ok;
         var chain = (enabled || customWorld) && gl ? buildChain(light, style) : [];
         if (!gl || (gl.isContextLost && gl.isContextLost())) { stats.passes = 0; return; }
@@ -1396,7 +1435,8 @@
                 if (p.u.uTex) g.uniform1i(p.u.uTex, 0); if (p.u.uTex2) g.uniform1i(p.u.uTex2, 1); if (p.u.uTex3) g.uniform1i(p.u.uTex3, 2); if (p.u.uDepth) g.uniform1i(p.u.uDepth, 3);
                 if (p.u.uRes) g.uniform2f(p.u.uRes, ow, oh); if (p.u.uTexel) g.uniform2f(p.u.uTexel, 1 / src.w, 1 / src.h);
                 if (p.u.uTime) g.uniform1f(p.u.uTime, t); if (p.u.uHue) g.uniform1f(p.u.uHue, hue); if (p.u.uSpeed) g.uniform1f(p.u.uSpeed, speed); if (p.u.uAmount) g.uniform1f(p.u.uAmount, intensity); if (p.u.uReflSteps) g.uniform1f(p.u.uReflSteps, reflSteps); if (p.u.uTrack) g.uniform1f(p.u.uTrack, trackColor === "white" ? 1 : 0); if (p.u.uLine) g.uniform1f(p.u.uLine, lineDull); if (p.u.uCamPos) g.uniform3f(p.u.uCamPos, cam.pos[0], cam.pos[1], cam.pos[2]);
-                var P = pass.fs === "nether" && flight ? [1, flight.elapsed, flight.blend, flight.pov ? 1 : 0] : pass.fs === "overworld" ? [portalBlend] : pass.p || [], Q = (pass.fs === "nether" || pass.fs === "overworld") ? [wasRedirected ? 1 : 0] : pass.q || [];
+                var P = pass.fs === "nether" && flight ? [1, flight.elapsed, flight.blend, flight.pov ? 1 : 0] : pass.fs === "overworld" ? [portalBlend] : pass.p || [], Q = pass.q || [];
+                if (pass.fs === "nether" || pass.fs === "overworld") Q = [wasRedirected ? 1 : 0, Math.max(0, LIGHT_ORDER.indexOf(mode)), 0, Q[3]];
                 if (p.u.uP) g.uniform4f(p.u.uP, P[0] || 0, P[1] || 0, P[2] || 0, P[3] || 0);
                 if (p.u.uQ) g.uniform4f(p.u.uQ, Q[0] || 0, Q[1] || 0, Q[2] || 0, Q[3] || 0);
                 if (p.u.uCam) g.uniform4f(p.u.uCam, cam.a, cam.b, cam.near, cam.far);
@@ -1548,7 +1588,7 @@
         setRayTracing: function (on) { setRayTracing(on); return rtOn; },
         rtSteps: function () { return rtSteps; },
         setRtSteps: function (v) { setRtSteps(v); return rtSteps; },
-        reset: function () { dropResources(); rtCache = {}; Object.keys(STYLES).forEach(function (k) { STYLES[k].failed = false; }); Object.keys(LIGHTS).forEach(function (k) { LIGHTS[k].failed = false; }); },
+        reset: function () { dropResources(); rtCache = {}; Object.keys(STYLES).forEach(function (k) { STYLES[k].failed = false; }); Object.keys(LIGHTS).forEach(function (k) { LIGHTS[k].failed = false; }); WORLD_LIGHTS = {}; },
         stats: function () {
             return { enabled: enabled, style: styleId, light: lightId, intensity: intensity, glVersion: gl ? (isGL2 ? 2 : 1) : 0, width: res ? res.w : 0, height: res ? res.h : 0,
                 frames: stats.frames, presented: stats.presented, passes: stats.passes, errors: stats.errors, failed: stats.failed, lastPassMs: +stats.lastPassMs.toFixed(2), vao: stats.vao,
