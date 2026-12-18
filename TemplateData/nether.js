@@ -2,7 +2,9 @@
 (function () {
     'use strict';
     var ROW = 10, STEP = 60, HALF = 144, BACK = 1, AHEAD = 5, R = Math.SQRT1_2;
-    var FLOOR = -25, SHELF = -10, ROOF = 29, CEILING = ROOF + 18;
+    var FLOOR = -25, SHELF = -10, OLD_CEILING = 47;
+    // Raise the sealed ceiling relative to the floor, preserving the depth of its hanging rock.
+    var CEILING = FLOOR + (OLD_CEILING - FLOOR) * 1.5, ROOF = CEILING - 18;
     var cache = Object.create(null), resource = null, chunks = 0, draws = 0, last = null;
     var anchors = new Map(), observed = new Set(), profile = [];
     var courseVP = new Float32Array(16), courseCameraRank = 0;
@@ -11,8 +13,12 @@
     var LAVA=5, GLOW=6, STEM=7, CRIMSON_CAP=8, WARPED_CAP=9, SOUL_FIRE=10, BONE=11, QUARTZ=12;
     var WARPED_STEM=13, BASALT_COLUMN=14, OBSIDIAN=15, PORTAL=16, RUBBLE=17;
     var GRASS=18, DIRT=19, LOG=20, LEAVES=21, WATER=22, CLOUD=23, FLOWER=24;
-    var portals=[], candidates=[], tunnels=[], nextPortalAt=80, previousBall=null;
-    var PORTAL_INTERVAL=320, PORTAL_W=3.4, PORTAL_H=5.4;
+    var SAND=25, SANDSTONE=26, CACTUS=27, SNOW=28, ICE=29, SPRUCE=30, JUNGLE_LEAF=31, TERRACOTTA=32, RED_SAND=33;
+    var PLAINS=0, FOREST=1, DESERT=2, TAIGA=3, JUNGLE=4, BADLANDS=5;
+    var overNames=['Plains','Forest','Desert','Snowy Taiga','Jungle','Badlands'];
+    var portals=[], candidates=[], tunnels=[], nextPortalAt=80, previousBall=null, portalSide=1;
+    var PORTAL_INTERVAL=320, PORTAL_W=6.4, PORTAL_H=9, PORTAL_SIDE=8.4, PORTAL_DROP=4.4;
+    var PORTAL_COS=.55, PORTAL_SIN=-Math.sqrt(1-PORTAL_COS*PORTAL_COS);
     // Original surface art. Work in the face plane, stamp broad shapes onto a pixel
     // grid, and let the voxel silhouettes and face lighting do most of the work.
     // The alpha tag lets the Nether post-process keep the terrain's own colors.
@@ -102,8 +108,26 @@
         '   c=mix(vec3(.14,.48,.78),vec3(.35,.72,.89),step(.52,sin(px.x*.13+px.y*.21+uTime)));',
         ' } else if(mat<23.5){',
         '   c=vec3(.93,.98,1.);',
-        ' } else {',
+        ' } else if(mat<24.5){',
         '   c=mix(vec3(1.,.72,.12),vec3(.91,.32,.29),step(.45,patch));',
+        ' } else if(mat<25.5){',
+        '   c=vec3(.88,.77,.52)+vec3(.09,.08,.07)*grain;',
+        ' } else if(mat<26.5){',
+        '   c=mix(vec3(.68,.54,.32),vec3(.87,.73,.45),.62*patch+.38*step(1.5,mod(px.y,8.)));',
+        ' } else if(mat<27.5){',
+        '   c=vec3(.22,.48,.15)+vec3(.21,.24,.10)*step(1.,mod(px.x,4.));',
+        ' } else if(mat<28.5){',
+        '   c=top||fract((p.y+.08)*.25)>.72?vec3(.88,.95,1.)+grain*.05:vec3(.43,.49,.48)+vec3(.14,.12,.10)*patch;',
+        ' } else if(mat<29.5){',
+        '   c=mix(vec3(.35,.64,.81),vec3(.70,.87,.96),.4*patch+.6*step(.83,fract((px.x+px.y)*.076)));',
+        ' } else if(mat<30.5){',
+        '   c=mix(vec3(.10,.29,.22),vec3(.22,.46,.37),patch);',
+        ' } else if(mat<31.5){',
+        '   c=mix(vec3(.18,.42,.082),vec3(.40,.65,.12),patch);',
+        ' } else if(mat<32.5){',
+        '   c=mix(vec3(.53,.21,.12),vec3(.79,.41,.22),step(1.2,mod(floor(p.y),5.)))+grain*.055;',
+        ' } else {',
+        '   c=vec3(.78,.37,.16)+vec3(.13,.096,.057)*grain;',
         ' }',
         ' gl_FragColor=vec4(c*light,tag/255.);',
         '}'
@@ -133,7 +157,7 @@
         if(SlopeMod.netherScene()) {
             var tunnelSpan={tunnelArc:56.6,tunnelArcLong:84.8,tunnelRoof:41,deathTunnel:42.5}[kind];
             if(tunnelSpan) tunnels.push([along-3,along+tunnelSpan+3,x,up]);
-            if(kind==='slope') candidates.push([along+7,x,up]);
+            if(kind==='slope') candidates.push([along+12,x,up]);
         }
         var row=Math.round(along*4), hint=[along,x,(y+z)*R,kind==='slope'?3:/^(tilt|thin|dogleg)/.test(kind)?2:1], old=anchors.get(row);
         if(!old || hint[3]>=old[3]) { anchors.set(row,hint); profile=[]; }
@@ -179,7 +203,7 @@
                 // One closed wall behind the sculpted near ledges. Shared endpoints
                 // keep the far silhouette solid even when the course shifts or drops.
                 var wallRock=biome(dz+ROW/2,dir*(HALF-2));
-                prism(a,cx+(dir<0?-HALF:HALF-4),base+FLOOR-1,dz,4,ROOF-FLOOR+26,ROW,wallRock,dx,dy);
+                prism(a,cx+(dir<0?-HALF:HALF-4),base+FLOOR-1,dz,4,CEILING+8-(FLOOR-1),ROW,wallRock,dx,dy);
                 for(var j=0;j<5;j++) {
                     var off=15+j*24, kind=biome(dz+ROW/2,dir*(off+12));
                     var x=cx+(dir<0?-off-24:off), foot=base+FLOOR, y=foot+Math.floor(rand()*4)*2;
@@ -245,8 +269,8 @@
         return new Float32Array(a);
     }
     function growPortals(along) {
-        // Wait until a normal straight floor is visible and clear of tunnel roofs.
-        // Prefer the right edge; a ball staying left can choose to pass it.
+        // A visible straight section gives the player time to steer toward the rim.
+        // Alternate the side without placing anything in the straight-through lane.
         candidates=candidates.filter(function(c){return c[0]>along+10;});
         tunnels=tunnels.filter(function(t){return t[1]>along-10;});
         portals=portals.filter(function(p){return p[0]>along-STEP*2;});
@@ -258,22 +282,37 @@
             if(tunnels.some(function(t){return c[0]>=t[0]&&c[0]<=t[1]&&Math.abs(c[1]-t[2])<7&&Math.abs(c[2]-t[3])<8;})) continue;
             chosen=c;
         }
-        if(chosen) {portals.push([chosen[0],chosen[1]+2.5,chosen[2]]);nextPortalAt=chosen[0]+PORTAL_INTERVAL;}
+        if(chosen) {
+            portals.push([chosen[0],chosen[1]+portalSide*PORTAL_SIDE,chosen[2]-PORTAL_DROP,portalSide]);
+            portalSide=-portalSide;
+            nextPortalAt=chosen[0]+PORTAL_INTERVAL;
+        }
     }
     function portalModel(a,p) {
-        var z=p[0],x=p[1]-PORTAL_W/2,y=p[2],w=PORTAL_W,h=PORTAL_H,b=.72;
-        // Chipped dark frame around a completed, animated purple opening.
-        prism(a,x,y,z-.13,w,h,.26,PORTAL);
+        var z=p[0], y=p[2], w=PORTAL_W, h=PORTAL_H, b=.72, x=-w/2;
+        // A rock bench rises out of the scenery floor below and beside the road.
+        // It carries the frame, but adds no collider or new surface to the course.
+        var rock=biome(z,p[3]*PORTAL_SIDE), bench=5.3;
+        prism(a,p[1]-bench/2,y+PORTAL_DROP+FLOOR-1,z-4.1,bench,-PORTAL_DROP-FLOOR+.72,8.2,rock);
+        // Cant the opening toward an approaching player. Its inner corner is
+        // the easiest to reach, but even the frame stays outside the road.
+        var frame=[];
+        prism(frame,x,y,-.20,w,h,.40,PORTAL);
         for(var i=0;i<5;i++) {
             var dy=i*h/5;
-            prism(a,x-b-(i%2)*.16,y+dy,z-.48,b+(i%2)*.16,h/5,.96,OBSIDIAN);
-            prism(a,x+w,y+dy,z-.50,b+(i%3===0?.26:0),h/5,1,OBSIDIAN);
+            prism(frame,x-b-(i%2)*.16,y+dy,-.48,b+(i%2)*.16,h/5,.96,OBSIDIAN);
+            prism(frame,x+w,y+dy,-.50,b+(i%3===0?.26:0),h/5,1,OBSIDIAN);
         }
-        prism(a,x-b,y+h,z-.47,w+2*b,.82,.94,OBSIDIAN);
-        prism(a,x-b,y-.28,z-.48,w+2*b,.29,.96,OBSIDIAN);
-        prism(a,x-1.21,y+.84,z-.31,.58,.58,.77,RUBBLE);
-        prism(a,x+w+.55,y+.01,z+.56,.57,.42,.62,RUBBLE);
-        prism(a,x+w+.3,y+h+.79,z-.39,.43,.29,.7,OBSIDIAN);
+        prism(frame,x-b,y+h,-.47,w+2*b,.82,.94,OBSIDIAN);
+        prism(frame,x-b,y-.28,-.48,w+2*b,.29,.96,OBSIDIAN);
+        prism(frame,x+w+.22,y+.01,.56,.57,.42,.62,RUBBLE);
+        prism(frame,x+w+.3,y+h+.79,-.39,.43,.29,.7,OBSIDIAN);
+        for(var k=0;k<frame.length;k+=6) {
+            var u=(frame[k+1]+frame[k+2])*R, dz=(frame[k+2]-frame[k+1])*R;
+            var xx=p[1]+p[3]*(frame[k]*PORTAL_COS-dz*PORTAL_SIN);
+            var zz=z+frame[k]*PORTAL_SIN+dz*PORTAL_COS;
+            a.push(xx,(u-zz)*R,(u+zz)*R,frame[k+3],frame[k+4],frame[k+5]);
+        }
     }
     function touchesPortal(pos) {
         if(!pos) {previousBall=null;return false;}
@@ -283,17 +322,27 @@
         return portals.some(function(p){
             // Sweep the sphere's center against the opening expanded by its radius;
             // checking every axis on the same time interval prevents tunnelling.
-            var lo=0,hi=1;
-            var half=PORTAL_W/2+.55, min=[p[0]-.68,p[1]-half,p[2]-.55],max=[p[0]+.68,p[1]+half,p[2]+PORTAL_H+.55];
+            function local(sample) {
+                var x=(sample[1]-p[1])*p[3], z=sample[0]-p[0];
+                return [x*PORTAL_COS+z*PORTAL_SIN,z*PORTAL_COS-x*PORTAL_SIN,sample[2]-p[2]];
+            }
+            var from=local(prior),to=local(cur),lo=0,hi=1;
+            var half=PORTAL_W/2+.55, reach=.20+.55;
+            var min=[-half,-reach,-.55],max=[half,reach,PORTAL_H+.55];
             for(var j=0;j<3;j++) {
-                var delta=cur[j]-prior[j];
-                if(Math.abs(delta)<.0001) {if(cur[j]<min[j]||cur[j]>max[j]) return false;continue;}
-                var t1=(min[j]-prior[j])/delta,t2=(max[j]-prior[j])/delta;
+                var delta=to[j]-from[j];
+                if(Math.abs(delta)<.0001) {if(to[j]<min[j]||to[j]>max[j]) return false;continue;}
+                var t1=(min[j]-from[j])/delta,t2=(max[j]-from[j])/delta;
                 lo=Math.max(lo,Math.min(t1,t2));hi=Math.min(hi,Math.max(t1,t2));
                 if(lo>hi) return false;
             }
             return true;
         });
+    }
+    function overBiome(z,x) {
+        // Broad stretches with slightly staggered borders across both sides of the road.
+        var sector=Math.floor((z+45+Math.max(-32,Math.min(32,x*.34))+Math.sin(z*.025)*7)/105);
+        return [PLAINS,FOREST,DESERT,TAIGA,JUNGLE,BADLANDS][((sector%6)+6)%6];
     }
     function buildOverworld(k,path) {
         var a=[],z=k*STEP,seed=scramble(k+45291);
@@ -302,19 +351,44 @@
             var dz=z+row*ROW,start=path[row],end=path[row+1],cx=start[0],y=start[1]-21,dx=end[0]-cx,dy=end[1]-start[1];
             prism(a,cx-HALF,y-10,dz,HALF*2,8,ROW,DIRT,dx,dy);
             for(var side=-1;side<=1;side+=2) for(var j=0;j<5;j++) {
-                var width=26, off=13+j*width, x=cx+(side<0?-off-width:off);
-                var lake=side===-1 && (j===1||j===2) && Math.cos(dz*.021)>.28;
-                var hill=3+Math.floor(rand()*3)*3+(j>1?Math.floor(rand()*5)*3:0);
-                if(lake) {prism(a,x,y-2,dz,width,1.5,ROW,WATER,dx,dy);continue;}
-                var top=y+hill;
-                prism(a,x,y-2,dz,width,hill+2,ROW,GRASS,dx,dy);
-                var bx=x+4+rand()*16,bz=dz+2+rand()*5;
-                if(rand()<.67) {
-                    var ht=4.8+Math.floor(rand()*5);
-                    prism(a,bx,top,bz,1.6,ht,1.6,LOG);
-                    prism(a,bx-2.2,top+ht-2.6,bz-2.2,6,3.3,6,LEAVES);
-                    prism(a,bx-1.2,top+ht+.7,bz-1.2,4.1,1.6,4.1,LEAVES);
-                } else {
+                var width=26,off=13+j*width,x=cx+(side<0?-off-width:off),kind=overBiome(dz+ROW/2,side*(off+13));
+                var lake=(kind===PLAINS||kind===TAIGA) && side<0 && (j===1||j===2) && Math.cos(dz*.021)>.18;
+                if(lake) {prism(a,x,y-2,dz,width,1.5,ROW,kind===TAIGA?ICE:WATER,dx,dy);continue;}
+                var hill=3+Math.floor(rand()*3)*2+(j>1?Math.floor(rand()*5)*3:0);
+                var top=y+hill, ground=kind===DESERT?SAND:kind===TAIGA?SNOW:kind===BADLANDS?RED_SAND:GRASS;
+                prism(a,x,y-2,dz,width,hill+2,ROW,ground,dx,dy);
+                var bx=x+5+rand()*14,bz=dz+2+rand()*4;
+                if(kind===DESERT) {
+                    if(j>0&&rand()<.42) {
+                        prism(a,bx-4,top,bz-1,11,3.2,6,SANDSTONE);
+                        prism(a,bx-2,top+3.2,bz,7,2.1,4,SAND);
+                    } else if(rand()<.57) {
+                        var ch=2.8+rand()*2.7;
+                        prism(a,bx,top,bz,1.35,ch,1.35,CACTUS);
+                        prism(a,bx-1.45,top+ch*.53,bz+.17,1.5,.74,1,CACTUS);
+                        prism(a,bx-1.45,top+ch*.53,bz+.17,.86,1.6,1,CACTUS);
+                    }
+                } else if(kind===BADLANDS) {
+                    if(rand()<.76) {
+                        var mh=(j===0?2:5)+Math.floor(rand()*4)*2;
+                        prism(a,bx-3,top,bz-1,10,mh,6.8,TERRACOTTA);
+                        prism(a,bx-1,top+mh,bz+.2,6,2.4,4,RED_SAND);
+                    }
+                } else if(kind===TAIGA && rand()<.75) {
+                    var ph=6+Math.floor(rand()*5);
+                    prism(a,bx,top,bz,1.2,ph,1.2,LOG);
+                    for(var tier=0;tier<3;tier++) {
+                        var pw=5.6-tier*1.35;
+                        prism(a,bx+.6-pw/2,top+ph-3+tier*1.9,bz+.6-pw/2,pw,1.9,pw,SPRUCE);
+                    }
+                    prism(a,bx-.65,top+ph+2.7,bz-.65,2.5,.38,2.5,SNOW);
+                } else if(rand()<(kind===PLAINS?.23:.84)) {
+                    var jungle=kind===JUNGLE,ht=(jungle?10:4.8)+Math.floor(rand()*(jungle?8:5)), leaf=jungle?JUNGLE_LEAF:LEAVES;
+                    prism(a,bx,top,bz,jungle?2:1.6,ht,1.6,LOG);
+                    prism(a,bx-2.2,top+ht-2.6,bz-2.2,jungle?8:6,3.3,6,leaf);
+                    prism(a,bx-1.2,top+ht+.7,bz-1.2,4.1,1.6,4.1,leaf);
+                    if(jungle) prism(a,bx+3.4,top+ht-5.2,bz+.7,.8,4.5,.8,JUNGLE_LEAF);
+                } else if(kind===PLAINS||kind===FOREST) {
                     for(var f=0;f<4;f++) prism(a,bx+f*.88,top,bz+(f%2)*1.25,.63,.65+rand()*.6,.63,FLOWER);
                 }
             }
@@ -326,7 +400,7 @@
         }
         return new Float32Array(a);
     }
-    function reset(){ anchors.clear();observed.clear();profile=[];courseCameraRank=0;cache=Object.create(null);last=null;portals=[];candidates=[];tunnels=[];nextPortalAt=80;previousBall=null;if(resource) resource.key=''; }
+    function reset(){ anchors.clear();observed.clear();profile=[];courseCameraRank=0;cache=Object.create(null);last=null;portals=[];candidates=[];tunnels=[];nextPortalAt=80;previousBall=null;portalSide=1;if(resource) resource.key=''; }
     function shader(g, gl, type, src) {
         var sh=g.createShader(type); g.shaderSource(sh,src); g.compileShader(sh);
         if(!g.getShaderParameter(sh,gl.COMPILE_STATUS)){var err=g.getShaderInfoLog(sh);g.deleteShader(sh);throw Error(err);}
@@ -398,6 +472,7 @@
     }, stats:function(){
         return {chunks:chunks,draws:draws,anchors:anchors.size,width:HALF*2,vertices:resource&&resource.count||0,
             along:last, center:last===null?null:at(last),floor:last===null?null:at(last)[1]+FLOOR,
-            biomes:last===null?[]:[-70,0,70].map(function(x){return names[biome(last,x)];})};
+            ceiling:last===null?null:at(last)[1]+CEILING,
+            biomes:last===null?[]:[-70,0,70].map(function(x){return SlopeMod.overworldScene()?overNames[overBiome(last,x)]:names[biome(last,x)];})};
     }};
 })();
