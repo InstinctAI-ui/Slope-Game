@@ -182,7 +182,11 @@
             for (var a in tab) { buf = tab[a]; if (buf && (kind = bufKind.get(buf))) break; }   // the mesh is whichever attribute reads a known vertex buffer (position is not always attribute 0)
             if (!kind && s.ab) kind = bufKind.get(s.ab);
             if (!kind) return;
-            if (netherTerrain && kind !== "ball") SlopeNether.observe(kind, m);
+            if (netherTerrain) {
+                if (kind !== "ball") SlopeNether.observe(kind, m);
+                // Match the game camera on the main target, never an offscreen Unity pass.
+                if (ctx.__slopeFbNull !== false) SlopeNether.observeCamera(kind, vpLast);
+            }
             if (!watchCoins) return;
             if (kind === "ball") {
                 ballPrev = ballPos; ballPos = [m[12], m[13], m[14]];

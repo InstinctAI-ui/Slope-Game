@@ -2,9 +2,10 @@
 (function () {
     'use strict';
     var ROW = 10, STEP = 60, HALF = 144, BACK = 1, AHEAD = 5, R = Math.SQRT1_2;
-    var FLOOR = -25, SHELF = -10, ROOF = 29;
+    var FLOOR = -25, SHELF = -10, ROOF = 29, CEILING = ROOF + 18;
     var cache = Object.create(null), resource = null, chunks = 0, draws = 0, last = null;
     var anchors = new Map(), observed = new Set(), profile = [];
+    var courseVP = new Float32Array(16), courseCameraRank = 0;
     var WASTES=0, CRIMSON=1, WARPED=2, BASALT=3, SOUL=4;
     var names = ['Nether Wastes', 'Crimson Forest', 'Warped Forest', 'Basalt Deltas', 'Soul Sand Valley'];
     var LAVA=5, GLOW=6, STEM=7, CRIMSON_CAP=8, WARPED_CAP=9, SOUL_FIRE=10, BONE=11, QUARTZ=12;
@@ -106,6 +107,15 @@
         var along=(z-y)*R, row=Math.round(along*4), hint=[along,x,(y+z)*R,kind==='slope'?3:/^(tilt|thin|dogleg)/.test(kind)?2:1], old=anchors.get(row);
         if(!old || hint[3]>=old[3]) { anchors.set(row,hint); profile=[]; }
     }
+    function observeCamera(kind, vp) {
+        // Prefer the perspective projection that actually drew the ball or a lane
+        // piece. A later speed/UI pass may upload a different projection this frame.
+        var rank=kind==='ball'?2:laneOrigin[kind]!==undefined?1:0;
+        if(rank && rank>=courseCameraRank && perspective(vp)) {
+            courseVP.set(vp);courseCameraRank=rank;
+        }
+    }
+    function perspective(vp) { return vp && Math.hypot(vp[3],vp[7],vp[11])>.01; }
     function at(z) {
         if(!profile.length) profile=Array.from(anchors.values()).sort(function(a,b){return a[0]-b[0];});
         if(!profile.length) return [5,2];
@@ -186,7 +196,10 @@
                     }
                 }
             }
-            // Broken overhangs and hanging clusters, high and far enough out to open up side views.
+            // One sealed backing behind the broken silhouette. It spans and overlaps
+            // both side walls. Adjacent sloped rows use the very same end/start points.
+            prism(a,cx-HALF,base+CEILING,dz,HALF*2,8,ROW,center,dx,dy);
+            // Broken overhangs and hanging clusters sit under the backing.
             for(var band=-2;band<=2;band++) {
                 if (rand()<.27) continue;
                 var left=band*49-24.5, rock=biome(dz+ROW/2,left+24.5), ry=base+ROOF+Math.floor(rand()*5)*3;
@@ -200,7 +213,7 @@
         }
         return new Float32Array(a);
     }
-    function reset(){ anchors.clear();observed.clear();profile=[];cache=Object.create(null);last=null;if(resource) resource.key=''; }
+    function reset(){ anchors.clear();observed.clear();profile=[];courseCameraRank=0;cache=Object.create(null);last=null;if(resource) resource.key=''; }
     function shader(g, gl, type, src) {
         var sh=g.createShader(type); g.shaderSource(sh,src); g.compileShader(sh);
         if(!g.getShaderParameter(sh,gl.COMPILE_STATUS)){var err=g.getShaderInfoLog(sh);g.deleteShader(sh);throw Error(err);}
@@ -221,7 +234,8 @@
         chunks=0;
         if(!window.SlopeMod || !SlopeMod.netherScene()) {if(anchors.size||last) reset();return;}
         var ball=SlopeMod.track().pos || (window.SlopeCoins && SlopeCoins.ballPos()) || [5,10.5,-4];
-        var vp=h.vp && Math.abs(h.vp[11])+Math.abs(h.vp[7])>.01 ? h.vp : window.SlopeCoins && SlopeCoins.camera();
+        var vp=courseCameraRank?courseVP:perspective(h.vp)?h.vp:window.SlopeCoins&&SlopeCoins.camera();
+        courseCameraRank=0;
         if(!vp) return;
         var gl=h.gl,g=h.g,r=resource;
         if(!r || r.gl!==gl) r=resource=init(h);
@@ -255,7 +269,7 @@
         }
     }
     if(window.SlopeShaders) SlopeShaders.onScene(onScene);
-    window.SlopeNether={observe:observe, trackDepth:function(p){
+    window.SlopeNether={observe:observe,observeCamera:observeCamera, trackDepth:function(p){
         return anchors.size ? (p[1]+p[2])*R-at((p[2]-p[1])*R)[1] : null;
     }, stats:function(){
         return {chunks:chunks,draws:draws,anchors:anchors.size,width:HALF*2,vertices:resource&&resource.count||0,
