@@ -857,6 +857,7 @@
         return lsGet(KEY_RAINBOW_OLD) === "0" ? "classic" : "rainbow";   // the old Rainbow checkbox
     })();
     var lightId = (function () { var s = lsGet(KEY_LIGHT); return s && LIGHTS[s] ? s : "normal"; })();
+    document.documentElement.setAttribute("data-slope-light", lightId);
     var intensity = (function () { var v = parseFloat(lsGet(KEY_FX)); return v >= 0 && v <= 1 ? v : 1; })();
     var lineDull = (function () { var v = parseFloat(lsGet("slope.lineDull")); return v >= 0 && v <= 1 ? v : 0.5; })();   // white track grid lines (Grid lines slider)
     var reflSteps = (function () { var v = parseInt(lsGet("slope.reflSteps"), 10); return v >= 8 && v <= 96 ? v : 96; })();
@@ -1408,6 +1409,7 @@
     function setLight(id) {
         if (!LIGHTS[id]) return false;
         lightId = id; lsSet(KEY_LIGHT, id);
+        document.documentElement.setAttribute("data-slope-light", id);
         if (lightSel && lightSel.value !== id) lightSel.value = id;
         return true;
     }
