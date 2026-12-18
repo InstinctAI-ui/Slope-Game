@@ -652,16 +652,18 @@
     // ---- pause (T): freezes Unity's main loop (Emscripten Module.pauseMainLoop), suspends the game's WebAudio
     // context and the custom track, and holds every mod sequencer and watchdog so nothing counts frames meanwhile
     var paused = false, pauseOverlay = null, pauseResumeAudio = false, gameAudioCtx = null;
-    function setPaused(on) {
+    function setPaused(on, alreadyFrozen) {
         var M = game && game.Module; on = !!on;
         if (on && freecam) setFreecam(false);
         if (on === paused || !M || typeof M.pauseMainLoop !== "function") return;
         paused = on;
         if (on) {
-            freezeClock(true);
+            if (!alreadyFrozen) {
+                freezeClock(true);
+                if (gameAudioCtx && gameAudioCtx.state === "running") gameAudioCtx.suspend();
+                pauseResumeAudio = !!(audioEl && !audioEl.paused); if (pauseResumeAudio) audioEl.pause();
+            }
             M.pauseMainLoop();
-            if (gameAudioCtx && gameAudioCtx.state === "running") gameAudioCtx.suspend();
-            pauseResumeAudio = !!(audioEl && !audioEl.paused); if (pauseResumeAudio) audioEl.pause();
             if (autoKey) { keyEvent("keyup", autoKey, autoKey === "ArrowLeft" ? 37 : 39); autoKey = null; }
         } else {
             if (gameAudioCtx && gameAudioCtx.state === "suspended") gameAudioCtx.resume();
@@ -678,9 +680,8 @@
         pauseOverlay.classList.toggle("on", on);
         note(on ? "paused" : "resumed");
     }
-    // ---- freecam (type "freecam" during a run): the game clock stands still, so physics stops and the ball holds its
-    // position, while Unity keeps rendering. The camera is detached from the mod's follow logic and held at a pose the
-    // freecam owns (offset from the ball + world rotation), which later controls can move. Typing it again resumes.
+    // ---- freecam (type "freecam" during a run): the camera detaches from the mod's follow logic while Unity keeps
+    // rendering. T toggles the ball's motion. On exit, preserve the ball's current running or frozen state.
     var freecam = false, freecamCam = null, FREECAM_WORD = "freecam", fcTyped = "", fcLastT = 0, fcFsBefore = false;
     function readCameraPose() {
         var f = heap32(), o = H.vars && H.vars.ModCameraOffset, q = H.vars && H.vars.ModQCamera;
@@ -716,8 +717,8 @@
         c.prevBall = p;
         return [c.offset[0] + c.anchor[0] - p[0] - step[0], c.offset[1] + c.anchor[1] - p[1] - step[1], c.offset[2] + c.anchor[2] - p[2] - step[2]];
     }
-    // The ball only freezes in freecam when the game was paused (T) as freecam was typed; T then freezes and
-    // unfreezes the ball (game clock + audio) without the pause screen, while the camera stays free.
+    // Freecam starts with the ball's existing pause state. T freezes and unfreezes the ball (game clock + audio)
+    // without the pause screen, while the camera stays free.
     var fcFrozen = false;
     function setFreecamFrozen(on) {
         on = !!on; if (on === fcFrozen) return fcFrozen;
@@ -753,6 +754,10 @@
                 lastLoopT = 0; lastFrameT = 0;
                 M.resumeMainLoop();
             } else fcFrozen = false;
+        } else if (fcFrozen && M && typeof M.pauseMainLoop === "function") {
+            // Hand the existing clock/audio freeze to normal pause without briefly resuming either.
+            fcFrozen = false;
+            setPaused(true, true);
         } else {
             setFreecamFrozen(false);
         }
