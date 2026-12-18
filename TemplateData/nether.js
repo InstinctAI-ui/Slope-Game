@@ -9,7 +9,10 @@
     var WASTES=0, CRIMSON=1, WARPED=2, BASALT=3, SOUL=4;
     var names = ['Nether Wastes', 'Crimson Forest', 'Warped Forest', 'Basalt Deltas', 'Soul Sand Valley'];
     var LAVA=5, GLOW=6, STEM=7, CRIMSON_CAP=8, WARPED_CAP=9, SOUL_FIRE=10, BONE=11, QUARTZ=12;
-    var WARPED_STEM=13, BASALT_COLUMN=14;
+    var WARPED_STEM=13, BASALT_COLUMN=14, OBSIDIAN=15, PORTAL=16, RUBBLE=17;
+    var GRASS=18, DIRT=19, LOG=20, LEAVES=21, WATER=22, CLOUD=23, FLOWER=24;
+    var portals=[], candidates=[], tunnels=[], nextPortalAt=80, previousBall=null;
+    var PORTAL_INTERVAL=320, PORTAL_W=3.4, PORTAL_H=5.4;
     // Original surface art. Work in the face plane, stamp broad shapes onto a pixel
     // grid, and let the voxel silhouettes and face lighting do most of the work.
     // The alpha tag lets the Nether post-process keep the terrain's own colors.
@@ -76,10 +79,31 @@
         '   c=mix(vec3(.69,.56,.43),vec3(.81,.71,.55),step(.38,hash(floor(px/vec2(3.,5.)))));',
         ' } else if(mat<12.5){',
         '   c=mix(vec3(.66,.48,.405),vec3(.87,.73,.62),step(.40,grain));',
-        ' } else {',
+        ' } else if(mat<14.5) {',
         '   float ridge=step(.53,hash(vec2(px.x,1.)));',
         '   if(top)c=mix(vec3(.355,.317,.37),vec3(.43,.39,.433),step(.5,patch));',
         '   else c=mix(vec3(.235,.212,.25),vec3(.35,.315,.36),ridge);',
+        ' } else if(mat<15.5){',
+        '   c=vec3(.12,.083,.17)+vec3(.13,.085,.16)*max(chip,.28*grain)-vec3(.047,.033,.064)*seam;',
+        ' } else if(mat<16.5){',
+        '   vec2 a=floor(p.xy*4.+.002); float wave=sin(a.x*.36+a.y*.29-uTime*2.8)+.6*sin(a.x*.18-a.y*.53+uTime*1.6);',
+        '   c=mix(vec3(.34,.07,.67),vec3(.83,.36,1.),smoothstep(-.5,1.6,wave));',
+        '   c+=vec3(.16,.11,.21)*step(.9,hash(a+floor(uTime*3.)));light=1.;tag=2.;',
+        ' } else if(mat<17.5){',
+        '   c=mix(vec3(.26,.146,.15),vec3(.42,.237,.22),.6*patch+.4*grain);',
+        ' } else if(mat<19.5){',
+        '   bool turf=mat<18.5 && (top || fract((p.y+.08)*.25)>.77);',
+        '   c=turf?vec3(.30,.57,.15)+vec3(.13,.20,.062)*grain:vec3(.45,.29,.15)+vec3(.16,.10,.056)*patch;',
+        ' } else if(mat<20.5){',
+        '   c=vec3(.43,.28,.13)+vec3(.13,.09,.041)*hash(vec2(px.x,px.x));',
+        ' } else if(mat<21.5){',
+        '   c=vec3(.15,.43,.13)+vec3(.15,.23,.083)*patch;',
+        ' } else if(mat<22.5){',
+        '   c=mix(vec3(.14,.48,.78),vec3(.35,.72,.89),step(.52,sin(px.x*.13+px.y*.21+uTime)));',
+        ' } else if(mat<23.5){',
+        '   c=vec3(.93,.98,1.);',
+        ' } else {',
+        '   c=mix(vec3(1.,.72,.12),vec3(.91,.32,.29),step(.45,patch));',
         ' }',
         ' gl_FragColor=vec4(c*light,tag/255.);',
         '}'
@@ -99,12 +123,19 @@
     // Jump pieces can change the native course's elevation and sideways offset between laps.
     var laneOrigin={slope:5,tiltLeft:8.38,tiltRight:8.38,thin:0,thinNoJump:0,dogleg:0,jump:5,jumpGapMid:5,tunnelArc:5,tunnelArcLong:5,tunnelRoof:5};
     function observe(kind,m) {
-        var ox=laneOrigin[kind];if(ox===undefined) return;
+        var ox=laneOrigin[kind];if(ox===undefined && kind!=='deathTunnel') return;
+        if(ox===undefined) ox=5;
         var x=m[12]+m[0]*ox, y=m[13]+m[1]*ox, z=m[14]+m[2]*ox;
         var key=kind+':'+x.toFixed(2)+':'+y.toFixed(2)+':'+z.toFixed(2);
         if(observed.has(key)) return;
         observed.add(key);
-        var along=(z-y)*R, row=Math.round(along*4), hint=[along,x,(y+z)*R,kind==='slope'?3:/^(tilt|thin|dogleg)/.test(kind)?2:1], old=anchors.get(row);
+        var along=(z-y)*R, up=(y+z)*R;
+        if(SlopeMod.netherScene()) {
+            var tunnelSpan={tunnelArc:56.6,tunnelArcLong:84.8,tunnelRoof:41,deathTunnel:42.5}[kind];
+            if(tunnelSpan) tunnels.push([along-3,along+tunnelSpan+3,x,up]);
+            if(kind==='slope') candidates.push([along+7,x,up]);
+        }
+        var row=Math.round(along*4), hint=[along,x,(y+z)*R,kind==='slope'?3:/^(tilt|thin|dogleg)/.test(kind)?2:1], old=anchors.get(row);
         if(!old || hint[3]>=old[3]) { anchors.set(row,hint); profile=[]; }
     }
     function observeCamera(kind, vp) {
@@ -213,7 +244,89 @@
         }
         return new Float32Array(a);
     }
-    function reset(){ anchors.clear();observed.clear();profile=[];courseCameraRank=0;cache=Object.create(null);last=null;if(resource) resource.key=''; }
+    function growPortals(along) {
+        // Wait until a normal straight floor is visible and clear of tunnel roofs.
+        // Prefer the right edge; a ball staying left can choose to pass it.
+        candidates=candidates.filter(function(c){return c[0]>along+10;});
+        tunnels=tunnels.filter(function(t){return t[1]>along-10;});
+        portals=portals.filter(function(p){return p[0]>along-STEP*2;});
+        if(along+135<nextPortalAt) return;
+        var chosen=null;
+        for(var i=0;i<candidates.length;i++) {
+            var c=candidates[i];
+            if(c[0]<nextPortalAt || c[0]>along+135 || (chosen&&c[0]>=chosen[0])) continue;
+            if(tunnels.some(function(t){return c[0]>=t[0]&&c[0]<=t[1]&&Math.abs(c[1]-t[2])<7&&Math.abs(c[2]-t[3])<8;})) continue;
+            chosen=c;
+        }
+        if(chosen) {portals.push([chosen[0],chosen[1]+2.5,chosen[2]]);nextPortalAt=chosen[0]+PORTAL_INTERVAL;}
+    }
+    function portalModel(a,p) {
+        var z=p[0],x=p[1]-PORTAL_W/2,y=p[2],w=PORTAL_W,h=PORTAL_H,b=.72;
+        // Chipped dark frame around a completed, animated purple opening.
+        prism(a,x,y,z-.13,w,h,.26,PORTAL);
+        for(var i=0;i<5;i++) {
+            var dy=i*h/5;
+            prism(a,x-b-(i%2)*.16,y+dy,z-.48,b+(i%2)*.16,h/5,.96,OBSIDIAN);
+            prism(a,x+w,y+dy,z-.50,b+(i%3===0?.26:0),h/5,1,OBSIDIAN);
+        }
+        prism(a,x-b,y+h,z-.47,w+2*b,.82,.94,OBSIDIAN);
+        prism(a,x-b,y-.28,z-.48,w+2*b,.29,.96,OBSIDIAN);
+        prism(a,x-1.21,y+.84,z-.31,.58,.58,.77,RUBBLE);
+        prism(a,x+w+.55,y+.01,z+.56,.57,.42,.62,RUBBLE);
+        prism(a,x+w+.3,y+h+.79,z-.39,.43,.29,.7,OBSIDIAN);
+    }
+    function touchesPortal(pos) {
+        if(!pos) {previousBall=null;return false;}
+        var cur=[(pos[2]-pos[1])*R,pos[0],(pos[1]+pos[2])*R], prior=previousBall;
+        previousBall=cur;
+        if(!prior || Math.abs(cur[0]-prior[0])>48) prior=cur;
+        return portals.some(function(p){
+            // Sweep the sphere's center against the opening expanded by its radius;
+            // checking every axis on the same time interval prevents tunnelling.
+            var lo=0,hi=1;
+            var half=PORTAL_W/2+.55, min=[p[0]-.68,p[1]-half,p[2]-.55],max=[p[0]+.68,p[1]+half,p[2]+PORTAL_H+.55];
+            for(var j=0;j<3;j++) {
+                var delta=cur[j]-prior[j];
+                if(Math.abs(delta)<.0001) {if(cur[j]<min[j]||cur[j]>max[j]) return false;continue;}
+                var t1=(min[j]-prior[j])/delta,t2=(max[j]-prior[j])/delta;
+                lo=Math.max(lo,Math.min(t1,t2));hi=Math.min(hi,Math.max(t1,t2));
+                if(lo>hi) return false;
+            }
+            return true;
+        });
+    }
+    function buildOverworld(k,path) {
+        var a=[],z=k*STEP,seed=scramble(k+45291);
+        function rand(){seed=(Math.imul(seed,1664525)+1013904223)>>>0;return seed/4294967296;}
+        for(var row=0;row<STEP/ROW;row++) {
+            var dz=z+row*ROW,start=path[row],end=path[row+1],cx=start[0],y=start[1]-21,dx=end[0]-cx,dy=end[1]-start[1];
+            prism(a,cx-HALF,y-10,dz,HALF*2,8,ROW,DIRT,dx,dy);
+            for(var side=-1;side<=1;side+=2) for(var j=0;j<5;j++) {
+                var width=26, off=13+j*width, x=cx+(side<0?-off-width:off);
+                var lake=side===-1 && (j===1||j===2) && Math.cos(dz*.021)>.28;
+                var hill=3+Math.floor(rand()*3)*3+(j>1?Math.floor(rand()*5)*3:0);
+                if(lake) {prism(a,x,y-2,dz,width,1.5,ROW,WATER,dx,dy);continue;}
+                var top=y+hill;
+                prism(a,x,y-2,dz,width,hill+2,ROW,GRASS,dx,dy);
+                var bx=x+4+rand()*16,bz=dz+2+rand()*5;
+                if(rand()<.67) {
+                    var ht=4.8+Math.floor(rand()*5);
+                    prism(a,bx,top,bz,1.6,ht,1.6,LOG);
+                    prism(a,bx-2.2,top+ht-2.6,bz-2.2,6,3.3,6,LEAVES);
+                    prism(a,bx-1.2,top+ht+.7,bz-1.2,4.1,1.6,4.1,LEAVES);
+                } else {
+                    for(var f=0;f<4;f++) prism(a,bx+f*.88,top,bz+(f%2)*1.25,.63,.65+rand()*.6,.63,FLOWER);
+                }
+            }
+            if(row===2) {
+                var cy=y+62+rand()*16,xx=cx-65+rand()*110;
+                prism(a,xx,cy,dz,29,2.1,10,CLOUD);
+                prism(a,xx+6,cy+.6,dz-3,18,2.2,15,CLOUD);
+            }
+        }
+        return new Float32Array(a);
+    }
+    function reset(){ anchors.clear();observed.clear();profile=[];courseCameraRank=0;cache=Object.create(null);last=null;portals=[];candidates=[];tunnels=[];nextPortalAt=80;previousBall=null;if(resource) resource.key=''; }
     function shader(g, gl, type, src) {
         var sh=g.createShader(type); g.shaderSource(sh,src); g.compileShader(sh);
         if(!g.getShaderParameter(sh,gl.COMPILE_STATUS)){var err=g.getShaderInfoLog(sh);g.deleteShader(sh);throw Error(err);}
@@ -232,18 +345,28 @@
     }
     function onScene(h) {
         chunks=0;
-        if(!window.SlopeMod || !SlopeMod.netherScene()) {if(anchors.size||last) reset();return;}
-        var ball=SlopeMod.track().pos || (window.SlopeCoins && SlopeCoins.ballPos()) || [5,10.5,-4];
+        var over=window.SlopeMod&&SlopeMod.overworldScene();
+        if(!over && !(window.SlopeMod && SlopeMod.netherScene())) {if(anchors.size||last!==null) reset();return;}
+        var ball=SlopeMod.ballPosition() || (window.SlopeCoins && SlopeCoins.ballPos()) || [5,10.5,-4];
         var vp=courseCameraRank?courseVP:perspective(h.vp)?h.vp:window.SlopeCoins&&SlopeCoins.camera();
         courseCameraRank=0;
         if(!vp) return;
         var gl=h.gl,g=h.g,r=resource;
         if(!r || r.gl!==gl) r=resource=init(h);
         var along=(ball[2]-ball[1])*R, k=Math.floor(along/STEP), arrays=[], total=0, fresh=Object.create(null), keys=[];
+        if(!over && !SlopeMod.netherFlight()) growPortals(along);
         for(var p=k-BACK;p<=k+AHEAD;p++) {
             var path=[];
             for(var row=0;row<=STEP/ROW;row++) path.push(at(p*STEP+row*ROW));
-            var id=p+':'+path.join(':'), data=cache[id] || build(p,path);
+            var here=over?[]:portals.filter(function(v){return Math.floor(v[0]/STEP)===p;});
+            var id=(over?'O:':'N:')+p+':'+path.join(':')+'|'+here.join(';'), data=cache[id];
+            if(!data) {
+                data=over?buildOverworld(p,path):build(p,path);
+                if(here.length) {
+                    var ga=[];here.forEach(function(v){portalModel(ga,v);});
+                    var combined=new Float32Array(data.length+ga.length);combined.set(data);combined.set(ga,data.length);data=combined;
+                }
+            }
             fresh[id]=data;keys.push(id);arrays.push(data);total+=data.length;
         }
         cache=fresh;
@@ -269,7 +392,8 @@
         }
     }
     if(window.SlopeShaders) SlopeShaders.onScene(onScene);
-    window.SlopeNether={observe:observe,observeCamera:observeCamera, trackDepth:function(p){
+    window.SlopeNether={observe:observe,observeCamera:observeCamera,reset:reset,touchesPortal:touchesPortal,
+        portals:function(){return portals.map(function(p){return p.slice();});}, trackDepth:function(p){
         return anchors.size ? (p[1]+p[2])*R-at((p[2]-p[1])*R)[1] : null;
     }, stats:function(){
         return {chunks:chunks,draws:draws,anchors:anchors.size,width:HALF*2,vertices:resource&&resource.count||0,

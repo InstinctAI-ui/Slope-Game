@@ -196,7 +196,7 @@
         var origDEI = P.drawElementsInstanced, origDAI = P.drawArraysInstanced;
         P.drawElements = function (mode, count, type, offset) {
             frameDraws.push(count);
-            if (count === COURSE_BATCH && nether && !titleMenu && !overMenu) return;
+            if (count === COURSE_BATCH && sideWorld() && !titleMenu && !overMenu) return;
             var draw = titleDraws.length;
             if (!gameRunning && draw < 40) titleDraws.push(count + "@" + offset);
             if (count < 300) {
@@ -416,28 +416,44 @@
     var build = null;
     // restart: null | { phase: "beat" | "defuse" | "clear", since }
     var restartSeq = null;
-    var nether = false, netherCarry = null, resetNetherScore = false, netherFlight = null;
+    var nether = false, overworld = false, worldCarry = null, resetWorldScore = false, netherFlight = null, portalArrival = null;
+    function sideWorld() { return nether || overworld; }
     // The skyline chunks translate by (x, -2190, 2190). Their base is therefore
     // constant in y+z, independent of chunk/spawn position. These are the lower
     // bounds of the transformed meshes (see sharedassets0), with room for the ball.
     var CITY_BASE = -3175, FIGURE_BASE = -145;
     var netherFallSent = false, sawCity = false, lastNetherDepth = null;
     function setNether(on) {
-        nether = on;
+        nether = on; overworld = false; portalArrival = null;
         writeFloatVar("ModNoTowers", on ? 1 : 0);
         if (window.SlopeRamps) SlopeRamps.reset();
         document.documentElement.classList.toggle("slope-nether", on);
-        if (!on) { netherCarry = null; resetNetherScore = true; netherFlight = null; }
+        if (!on) { worldCarry = null; resetWorldScore = true; netherFlight = null; }
     }
     function enterNether() {
-        if (nether || restartSeq || build) return;
-        netherCarry = readTrackCounter("Score");
+        if (sideWorld() || restartSeq || build) return;
+        worldCarry = readTrackCounter("Score");
         netherFlight = { at: performance.now(), readyAt: null, from: ballPos.slice(), pov: ballPov };
         setNether(true);
         gravityMode = "off";
         if (gravWritten) writeGravity(0, G0, 0);
         requestRestart(false, true);
-        note("fall -> Nether, score " + netherCarry + ", below skyline y+z=" + (ballPos[1] + ballPos[2]).toFixed(0));
+        note("fall -> Nether, score " + worldCarry + ", below skyline y+z=" + (ballPos[1] + ballPos[2]).toFixed(0));
+    }
+    function enterOverworld() {
+        var carry = readTrackCounter("Score");
+        setNether(false);
+        overworld = true; worldCarry = carry; resetWorldScore = false;
+        portalArrival = { readyAt: null };
+        requestRestart(false, true);
+        note("Nether portal -> Overworld, score " + carry);
+    }
+    function portalBlend() {
+        if (!portalArrival) return 1;
+        if (portalArrival.readyAt === null) return 0;
+        var blend = Math.min(1, (performance.now() - portalArrival.readyAt) / 480);
+        if (blend === 1) portalArrival = null;
+        return blend;
     }
     function fallPhase() {
         if (!netherFlight) return null;
@@ -448,7 +464,7 @@
     }
     function stepDeepFall(now) {
         if (!ballPos || !track) return false;
-        if (nether) {
+        if (sideWorld()) {
             // The native kill box still catches normal falls. The backstop must
             // measure below the local road, not below a fixed altitude: the
             // native road can sink farther every time a new section joins.
@@ -500,7 +516,7 @@
     function liftBall() { setState(SPHERE, "Restart Game"); build.lastLift = frameNo; }
     // Hidden stacks are straight and cut through a rolled lane, trapping the ball.
     // Keep the player's chosen count for straight runs.
-    function stackWanted(mode) { return !nether && (mode || gravityMode) === "off" ? stackTarget : 1; }
+    function stackWanted(mode) { return !sideWorld() && (mode || gravityMode) === "off" ? stackTarget : 1; }
     function refreshStackNote() {
         if (!stackInput) return;
         var disabledForRoll = nextGravityMode !== "off";
@@ -524,12 +540,13 @@
     function finishBuild(how) {
         note("stack of " + (build.hidden + 1) + " " + how + " in " + (frameNo - build.started) + " frames");
         build = null;
-        if (nether) {
-            if (netherCarry !== null) {
-                writeScore(netherCarry, false);
-                netherCarry = null;
+        if (sideWorld()) {
+            if (worldCarry !== null) {
+                writeScore(worldCarry, false);
+                worldCarry = null;
             }
             if (netherFlight) netherFlight.readyAt = performance.now();
+            if (portalArrival) portalArrival.readyAt = performance.now();
         }
     }
     function stepBuild(restarted) {
@@ -565,13 +582,13 @@
             startBuild(0);
         }
     }
-    function requestRestart(withBeat, keepNether) {
+    function requestRestart(withBeat, keepWorld) {
         if (restartSeq) return;
-        if (nether && !keepNether) setNether(false);
+        if (sideWorld() && !keepWorld) setNether(false);
         if (titleMenu && bootPlayBlocked()) { queueBootPlay(); return; }
         build = null; restarts++;
         restartSeq = withBeat ? { phase: "beat", since: frameNo } : { phase: "defuse", since: frameNo - DEFUSE_FRAMES, startSent: true };
-        if (!keepNether) note(withBeat ? "death -> instant restart" : "R -> restart");
+        if (!keepWorld) note(withBeat ? "death -> instant restart" : "R -> restart");
     }
 
     // A ball that cannot move forward never dies: wedged between two stacked courses at a section drop (the ball sits
@@ -600,21 +617,22 @@
         var c = 0;
         for (var i = 0; i < draws.length; i++) if (draws[i] === COURSE_BATCH) c++;
         lastCourseCount = c;
-        if (c && !nether) sawCity = true;
+        if (c && !sideWorld()) sawCity = true;
         var wasRunning = gameRunning;
         var restarted = musicStarted;
         if (restarted) {
-            if (nether && !restartSeq && !build && !wasRunning) setNether(false);
+            if (sideWorld() && !restartSeq && !build && !wasRunning) setNether(false);
             lastRestart = frameNo; lastRestartAt = performance.now(); gameRunning = true; resetTrackRun();
             netherFallSent = false; lastNetherDepth = null;
-            if (!nether) {
+            if (window.SlopeNether) SlopeNether.reset();
+            if (!sideWorld()) {
                 sawCity = !buildingWritten || buildingWritten === (buildingPtr && buildingPtr.original);
                 setState("t_fallOutZone", "do nothing");
             } else {
                 parkKillZone(false);
                 setState("t_fallOutZone", "listener");
             }
-            if (resetNetherScore && !restartSeq) { writeScore(0, false); resetNetherScore = false; }
+            if (resetWorldScore && !restartSeq) { writeScore(0, false); resetWorldScore = false; }
         }
         var died = musicStopped && !musicStarted && frameNo - lastRestart > RESTART_GRACE;
         if (died) gameRunning = false;                 // (the skyline draw count is not used here: the camera may simply be looking away)
@@ -646,7 +664,7 @@
             if (!(p0 && pz && pm && readGoVar("ModBuilding") === p0)) return;   // not discovered yet, or not the layout we expect
             buildingPtr = { original: p0, aria: pz, billie: pm, sax: pg || p0 }; note("building prefabs: flat " + p0 + " zombie " + pz + " mort " + pm + " gandalf " + pg);
         }
-        var want = nether ? buildingPtr.original : mortEnabled ? buildingPtr.billie : musicId === "aria" ? buildingPtr.aria : musicId === "sax" ? buildingPtr.sax : buildingPtr.original;
+        var want = sideWorld() ? buildingPtr.original : mortEnabled ? buildingPtr.billie : musicId === "aria" ? buildingPtr.aria : musicId === "sax" ? buildingPtr.sax : buildingPtr.original;
         if (want !== buildingWritten) { writeGoVar("ModBuilding", want); buildingWritten = want; }
     }
     // ---- pause (T): freezes Unity's main loop (Emscripten Module.pauseMainLoop), suspends the game's WebAudio
@@ -853,7 +871,7 @@
         titleMenu = titleStart >= 0 || isCleanTitle(draws);
         if (titleMenu && !wasTitleMenu) {
             // Returning through the native Menu button does not restart the run.
-            if (nether) setNether(false);
+            if (sideWorld()) setNether(false);
             else if (window.SlopeRamps) SlopeRamps.reset();
             if (window.SlopeCoins) SlopeCoins.reset();
         }
@@ -1245,7 +1263,7 @@
     function vlen(a) { return Math.sqrt(vdot(a, a)); }
     // ---- per-run track state -------------------------------------------------
     function resetTrackRun() {
-        gravityMode = !nether && rollTrackReady() ? nextGravityMode : "off";
+        gravityMode = !sideWorld() && rollTrackReady() ? nextGravityMode : "off";
         if (window.SlopeTrackGround) SlopeTrackGround.reset(gravityMode !== "off");
         track = { jobs: [], sections: [], roll: 0, lastS: 0, lastL: 0, lastDir: 0, twistedUntil: -1e9, flatUntil: -1e9, lastSpawn: null, moving: false, stillFrames: 0, laps: 0, camQ: [0, 0, 0, 1], dApplied: [0, 0, 0], fallSince: 0, fallDistance: 0, exitFrame: null, exitAt: 0, descent: [], lastPlanS: -1000 };
         note("track reset" + (twistQueue.length ? " (forced " + twistQueue[0] + ")" : ""));
@@ -1511,13 +1529,17 @@
         writeFloatVar("ModHold", perFrame ? 1000 : 0);               // every spawner step re-arms its Wait from this: 0 = burst, 1000 s = hold
         setSectionDelay(0);                                          // ...and the mod releases one step per frame (the step re-arms before any further update)
         if (playing) resolveRig();
-        if (playing && !nether) parkKillZone(true);
+        if (playing && !sideWorld()) parkKillZone(true);
+        if (playing && nether && !netherFlight && window.SlopeNether && SlopeNether.touchesPortal(ballPos)) {
+            enterOverworld();
+            return [0, 0, 0, 1];
+        }
         if (playing && stepDeepFall(nowT)) return gravityMode === "off" ? [0, 0, 0, 1] : (track && track.camQ);
         if (gravityMode === "off" || !playing || !track) {
-            setTrackBadge(nether && playing ? "Nether" : "");
+            setTrackBadge(playing && sideWorld() ? (nether ? "Nether" : "Overworld") : "");
             if (gravWritten) writeGravity(0, G0, 0);
             if (autopilot && playing && gravityMode === "off") { trackBall(); if (ballPos) { var wantS = ballPos[0] > 5.6 ? "ArrowLeft" : ballPos[0] < 4.4 ? "ArrowRight" : null; if (wantS !== autoKey) { if (autoKey) keyEvent("keyup", autoKey, autoKey === "ArrowLeft" ? 37 : 39); if (wantS) keyEvent("keydown", wantS, wantS === "ArrowLeft" ? 37 : 39); autoKey = wantS; } } }   // test: straight-lane autopilot
-            if (track && gravityMode === "off") { writeSpawnRot(spawnQ(0)); writeQuatVar("ModQ1", spawnQ(0)); writeBlockChoice(0); writeRigQ([0, 0, 0, 1]); if (nether) parkKillZone(false); if (vlen(track.dApplied) > 0) { shiftSpawnBy(v3(track.dApplied, -1)); track.dApplied = [0, 0, 0]; } }
+            if (track && gravityMode === "off") { writeSpawnRot(spawnQ(0)); writeQuatVar("ModQ1", spawnQ(0)); writeBlockChoice(0); writeRigQ([0, 0, 0, 1]); if (sideWorld()) parkKillZone(false); if (vlen(track.dApplied) > 0) { shiftSpawnBy(v3(track.dApplied, -1)); track.dApplied = [0, 0, 0]; } }
             return;
         }
         trackBall(); watchSpawner();
@@ -1954,6 +1976,10 @@
         netherFlight: fallPhase,
         netherBase: function () { return sawCity ? CITY_BASE : FIGURE_BASE; },
         netherScene: function () { return nether && !build && !restartSeq && !overMenu && !titleMenu; },
+        overworldScene: function () { return overworld && !build && !restartSeq && !overMenu && !titleMenu; },
+        overworld: function () { return overworld; },
+        portalBlend: portalBlend,
+        ballPosition: function () { return ballPos; },
         moveRampCollider: moveRampCollider,
         boost: startBoost,                     // boost(speedMul, upMul, maxMs, upMs): the super ramps' launch (TemplateData/ramps.js)
         boosting: function () { return !!boost; },

@@ -170,19 +170,19 @@
             var m = o2wLast; o2wLast = null;                  // the matrix uploaded for this draw, whatever it draws
             if (!bufKind || !m) return;
             var ground = window.SlopeTrackGround, sampleGround = ground && ground.active(), watchCoins = tracking();
-            var netherTerrain = window.SlopeNether && window.SlopeMod && SlopeMod.netherScene();
-            if (!sampleGround && !watchCoins && !netherTerrain) return;
+            var voxelTerrain = window.SlopeNether && window.SlopeMod && (SlopeMod.netherScene() || SlopeMod.overworldScene());
+            if (!sampleGround && !watchCoins && !voxelTerrain) return;
             var s = state(ctx), tab = attribTable(s), kind = null, collider = null, buf;
             if (sampleGround) {
                 for (var a in tab) { collider = groundBuf.get(tab[a]); if (collider) break; }
                 if (!collider && s.ab) collider = groundBuf.get(s.ab);
                 if (collider) ground.observe(collider, m);
             }
-            if (!watchCoins && !netherTerrain) return;
+            if (!watchCoins && !voxelTerrain) return;
             for (var a in tab) { buf = tab[a]; if (buf && (kind = bufKind.get(buf))) break; }   // the mesh is whichever attribute reads a known vertex buffer (position is not always attribute 0)
             if (!kind && s.ab) kind = bufKind.get(s.ab);
             if (!kind) return;
-            if (netherTerrain) {
+            if (voxelTerrain) {
                 if (kind !== "ball") SlopeNether.observe(kind, m);
                 // Match the game camera on the main target, never an offscreen Unity pass.
                 if (ctx.__slopeFbNull !== false) SlopeNether.observeCamera(kind, vpLast);
