@@ -421,7 +421,7 @@
     // constant in y+z, independent of chunk/spawn position. These are the lower
     // bounds of the transformed meshes (see sharedassets0), with room for the ball.
     var CITY_BASE = -3175, FIGURE_BASE = -145;
-    var fallCommit = false, sawCity = false, lastFallDepth = null;
+    var netherFallSent = false, sawCity = false, lastNetherDepth = null;
     function setNether(on) {
         nether = on;
         writeFloatVar("ModNoTowers", on ? 1 : 0);
@@ -446,30 +446,39 @@
         if (blend >= 1) { netherFlight = null; return null; }
         return { elapsed: (t - f.at) / 1000, blend: blend, pov: f.pov, from: f.from };
     }
-    function stepDeepFall() {
+    function stepDeepFall(now) {
         if (!ballPos || !track) return false;
         if (nether) {
             // The native kill box still catches normal falls. The backstop must
             // measure below the local road, not below a fixed altitude: the
             // native road can sink farther every time a new section joins.
             var below = window.SlopeNether ? SlopeNether.trackDepth(ballPos) : null;
-            if (below !== null && below < -100 && lastFallDepth !== null && below < lastFallDepth - .01 && !fallCommit) {
-                fallCommit = true; setState("t_fallOutZone", "entered");
+            if (below !== null && below < -100 && lastNetherDepth !== null && below < lastNetherDepth - .01 && !netherFallSent) {
+                netherFallSent = true; setState("t_fallOutZone", "entered");
             }
-            lastFallDepth = below;
+            lastNetherDepth = below;
             return false;
         }
-        var depth = ballPos[1] + ballPos[2], descending = lastFallDepth !== null && depth < lastFallDepth - 0.01;
-        lastFallDepth = depth;
-        // Keep normal physics around the playable space (including jumps, banked
-        // tracks and stacked courses). Beyond it, speed up the long void descent.
-        if (!fallCommit && depth < -78 && descending) {
-            fallCommit = true;
-            note("deep fall, skyline base " + (sawCity ? CITY_BASE : FIGURE_BASE));
+        var depth = ballPos[1] + ballPos[2], base = sawCity ? CITY_BASE : FIGURE_BASE;
+        var ground = window.SlopeTrackGround;
+        // The skyline bounds determine when the transition can be drawn, not
+        // whether the player fell. Below them, require sustained descent and
+        // no supporting road. Collect straight-track colliders only near the
+        // threshold; rolled tracks already sample them for steering.
+        if (ground && gravityMode === "off") {
+            if (!ground.active() && depth < base + 120) ground.reset(true);
+            else if (ground.active() && depth > base + 160) ground.reset(false);
         }
-        if (!fallCommit) return false;
-        if (depth < (sawCity ? CITY_BASE : FIGURE_BASE) && descending) { enterNether(); return true; }
-        writeGravity(0, -385, 0);
+        if (depth > base + 120) { track.descent.length = 0; return false; }
+        var recent = track.descent, last = recent[recent.length - 1];
+        if (last && now - last[0] > 200) recent.length = 0;
+        recent.push([now, depth]);
+        while (recent.length > 1 && now - recent[1][0] >= 240) recent.shift();
+        var elapsed = now - recent[0][0];
+        if (depth >= base || elapsed < 160 || recent[0][1] - depth <= elapsed * .025 || !last || depth >= last[1]) return false;
+        var up = gravityMode === "off" ? N0 : frameAxes(sectionRollAt(vdot(ballPos, FWD0))).n;
+        if (ground && ground.at(ballPos, up)) return false;
+        enterNether();
         return true;
     }
     function consumeFallSignal() {
@@ -597,7 +606,7 @@
         if (restarted) {
             if (nether && !restartSeq && !build && !wasRunning) setNether(false);
             lastRestart = frameNo; lastRestartAt = performance.now(); gameRunning = true; resetTrackRun();
-            fallCommit = false; lastFallDepth = null;
+            netherFallSent = false; lastNetherDepth = null;
             if (!nether) {
                 sawCity = !buildingWritten || buildingWritten === (buildingPtr && buildingPtr.original);
                 setState("t_fallOutZone", "do nothing");
@@ -1233,7 +1242,7 @@
     function resetTrackRun() {
         gravityMode = !nether && rollTrackReady() ? nextGravityMode : "off";
         if (window.SlopeTrackGround) SlopeTrackGround.reset(gravityMode !== "off");
-        track = { jobs: [], sections: [], roll: 0, lastS: 0, lastL: 0, lastDir: 0, twistedUntil: -1e9, flatUntil: -1e9, lastSpawn: null, moving: false, stillFrames: 0, laps: 0, camQ: [0, 0, 0, 1], dApplied: [0, 0, 0], fallSince: 0, fallDistance: 0, lastPlanS: -1000 };
+        track = { jobs: [], sections: [], roll: 0, lastS: 0, lastL: 0, lastDir: 0, twistedUntil: -1e9, flatUntil: -1e9, lastSpawn: null, moving: false, stillFrames: 0, laps: 0, camQ: [0, 0, 0, 1], dApplied: [0, 0, 0], fallSince: 0, fallDistance: 0, exitFrame: null, exitAt: 0, descent: [], lastPlanS: -1000 };
         note("track reset" + (twistQueue.length ? " (forced " + twistQueue[0] + ")" : ""));
         if (gravityMode !== "off") planNextLap(0);
         else if (gravWritten) writeGravity(0, G0, 0);
@@ -1498,7 +1507,7 @@
         setSectionDelay(0);                                          // ...and the mod releases one step per frame (the step re-arms before any further update)
         if (playing) resolveRig();
         if (playing && !nether) parkKillZone(true);
-        if (playing && stepDeepFall()) return gravityMode === "off" ? [0, 0, 0, 1] : (track && track.camQ);
+        if (playing && stepDeepFall(nowT)) return gravityMode === "off" ? [0, 0, 0, 1] : (track && track.camQ);
         if (gravityMode === "off" || !playing || !track) {
             setTrackBadge(nether && playing ? "Nether" : "");
             if (gravWritten) writeGravity(0, G0, 0);
@@ -1510,32 +1519,34 @@
         if (H.spawnLive < 0) return;                                       // not until the live spawn record has shown itself
         parkKillZone(true);                                                // the kill box is a child of the spawner and would rotate into the lane
         if (!ballPos) return;
-        var sb = vdot(ballPos, FWD0), th = sectionRollAt(sb), fr = frameAxes(th);
+        var sb = vdot(ballPos, FWD0), th = sectionRollAt(sb), fr = track.exitFrame || frameAxes(th);
         stepAutopilot(sb, fr);
-        // Rolled courses have no safe native fall box. A normal jump, bank or lane offset
-        // stays close to the longitudinal track axis. An accelerating ball well outside
-        // that envelope for several physics ticks has fallen away, even on a wall or ceiling.
+        // Use the supporting collider's bank when grounded; the section roll
+        // alone ignores banks and the small facets built into the mesh.
+        var ground = window.SlopeTrackGround && SlopeTrackGround.at(ballPos, fr.n);
+        if (ground) { track.fallSince = 0; track.exitFrame = null; fr = frameAxes(th); }
+        // A rolled lane can throw the ball sideways or up. Only turn gravity
+        // back toward the world floor after the ball has left the lane envelope
+        // and kept moving away. Keep left/right aligned with the held view.
         var sec = sectionAt(sb), offAxis = vsub(ballPos, sec ? sec.center : [LANE_HALF, 0, 0]);
         var fallDistance = Math.hypot(offAxis[0], vdot(offAxis, N0));
-        if (fallDistance > 36) {
+        if (!ground && fallDistance > 36) {
             if (!track.fallSince) { track.fallSince = nowT; track.fallDistance = fallDistance; }
-            if (!nether && nowT - track.fallSince > 220 && fallDistance > track.fallDistance + 4) {
-                // A rolled lane can throw the ball sideways or up. Once safely
-                // outside the lane envelope, let it fall vertically to the same base.
-                fallCommit = true;
+            if (!track.exitFrame && nowT - track.fallSince > 220 && fallDistance > track.fallDistance + 4) {
+                track.exitFrame = fr; track.exitAt = nowT;
             }
         } else track.fallSince = 0;
-        // The section roll is a good camera/air frame, but it ignores banks built into the
-        // mesh and the small facets of a twist. Use the actual supporting collider's
-        // bank when grounded, rotating about the same downhill axis to preserve speed.
-        var ground = window.SlopeTrackGround && SlopeTrackGround.at(ballPos, fr.n);
         var forceFrame = ground ? frameAxes(ground.bank) : fr;
         // --- force compensation: the game pushes along world y / z / x; the frame rotates those axes
         var zf = fsmFloat("zforce"), yf = fsmFloat("yforce"), sL = fsmFloat("SteerForceLeft"), sR = fsmFloat("SteerForceRight");
         var steer = (keysHeld.left ? sL : 0) + (keysHeld.right ? sR : 0);
-        var g = v3(forceFrame.yh, G0);                                             // gravity itself, rotated into the frame
+        var g = v3(forceFrame.yh, G0);
         g = vadd(g, v3(vsub(forceFrame.zh, [0, 0, 1]), zf / BALL_MASS));
         g = vadd(g, v3(vsub(forceFrame.yh, [0, 1, 0]), yf / BALL_MASS));
+        if (track.exitFrame) {
+            var blend = Math.min(1, (nowT - track.exitAt) / 750);
+            g = vadd(v3(g, 1 - blend), [0, G0 * blend, 0]);
+        }
         g = vadd(g, v3(vsub(forceFrame.xh, [1, 0, 0]), steer / BALL_MASS));
         writeGravity(g[0], g[1], g[2]);
         // Native transform actions mark the camera dirty and run after physics.
