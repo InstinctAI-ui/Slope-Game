@@ -315,6 +315,30 @@
             "  gl_FragColor = vec4(col, 1.0);",
             "}"
         ].join("\n"),
+        overworld: [
+            "void main() {",
+            "  vec4 sampleColor = texture2D(uTex, vUv); vec3 c = sampleColor.rgb; float d = depthAt(vUv);",
+            "  vec3 sky = mix(vec3(.76,.89,.99),vec3(.29,.63,.93),smoothstep(.04,.96,vUv.y));",
+            "  bool depth = uLight.w > .5; bool empty = depth ? isSky(d) : max(c.r,max(c.g,c.b)) < .006;",
+            "  float mark = sampleColor.a * 255.; bool terrain = uQ.x > .5 && !empty && mark > .6 && mark < 2.4;",
+            "  vec3 col = sky;",
+            "  if (!empty || max(c.r,max(c.g,c.b)) > .04) {",
+            "    float lz=depth&&!empty?linZ(d):12.;",
+            "    if (terrain) col = c;",
+            "    else {",
+            "      float neon = smoothstep(.05,.72,c.g-max(c.r,c.b));",
+            "      float hazard = smoothstep(.09,.55,c.r-max(c.g,c.b));",
+            "      float white = smoothstep(.46,.92,min(c.r,min(c.g,c.b)));",
+            "      col = mix(vec3(.105,.35,.073)+c*.26,vec3(.42,1.,.31),neon);",
+            "      col = mix(col,vec3(.95,.18,.11),hazard); col=mix(col,c,white);",
+            "    }",
+            "    col=mix(col,sky,smoothstep(46.,250.,lz)*.76);",
+            "  }",
+            "  float t=smoothstep(0.,1.,uP.x);",
+            "  vec3 flash=mix(vec3(.29,.105,.47),vec3(.65,.37,.83),clamp(vUv.y,0.,1.));",
+            "  gl_FragColor=vec4(mix(flash,col,t),1.);",
+            "}"
+        ].join("\n"),
         // Ray Tracing (Experimental): screen-space ray-traced ambient occlusion and three bounces of diffuse light.
         // rtTrace (half size) casts 8 cosine-weighted rays per pixel through the depth buffer, each marching up to
         // 16 steps and refining its hit with a binary search: r = occlusion, gba = the light the rays hit.
@@ -845,6 +869,7 @@
     ] };
     var LIGHT_ORDER = ["normal", "sunny", "sunset", "night"];
     // White track with lighting Off: not in the menu, used in place of "normal" (it needs the depth for shadows)
+    var OVERWORLD = { id: "overworld", dir: SUN_DIR, failed: false, passes: [{ fs: "overworld", in: "scene", out: "lit" }] };
     var NETHER = { id: "nether", dir: SUN_DIR, failed: false, passes: [{ fs: "nether", in: "scene", out: "lit" }] };
     var WHITE_OFF = { id: "normal", name: "Off", dir: SUN_DIR, failed: false, passes: [{ fs: "white", in: "scene", out: "lit" }] };
 
@@ -1306,11 +1331,14 @@
         stats.frames++;
         var flight = window.SlopeMod && SlopeMod.netherFlight && SlopeMod.netherFlight();
         var nether = flight || (window.SlopeMod && SlopeMod.netherScene && SlopeMod.netherScene());
-        var style = nether ? null : STYLES[styleId];
-        var light = nether ? NETHER : (lightId === "normal" && trackColor === "white") ? WHITE_OFF : LIGHTS[lightId];
-        if (!nether && rtOn && light && !light.failed) { var rl = rtLight(light); if (!rl.failed) light = rl; }
+        var portalBlend = window.SlopeMod ? SlopeMod.portalBlend() : 1;
+        var over = portalBlend < 1 || (window.SlopeMod && SlopeMod.overworldScene());
+        var customWorld = nether || over;
+        var style = customWorld ? null : STYLES[styleId];
+        var light = over ? OVERWORLD : nether ? NETHER : (lightId === "normal" && trackColor === "white") ? WHITE_OFF : LIGHTS[lightId];
+        if (!customWorld && rtOn && light && !light.failed) { var rl = rtLight(light); if (!rl.failed) light = rl; }
         var wasRedirected = redirectActive && res && res.main && res.main.ok;
-        var chain = (enabled || nether) && gl ? buildChain(light, style) : [];
+        var chain = (enabled || customWorld) && gl ? buildChain(light, style) : [];
         if (!gl || (gl.isContextLost && gl.isContextLost())) { stats.passes = 0; return; }
         var w = gl.drawingBufferWidth, h = gl.drawingBufferHeight;
         if (!(w > 0 && h > 0)) return;
@@ -1375,7 +1403,7 @@
                 if (p.u.uTex) g.uniform1i(p.u.uTex, 0); if (p.u.uTex2) g.uniform1i(p.u.uTex2, 1); if (p.u.uTex3) g.uniform1i(p.u.uTex3, 2); if (p.u.uDepth) g.uniform1i(p.u.uDepth, 3);
                 if (p.u.uRes) g.uniform2f(p.u.uRes, ow, oh); if (p.u.uTexel) g.uniform2f(p.u.uTexel, 1 / src.w, 1 / src.h);
                 if (p.u.uTime) g.uniform1f(p.u.uTime, t); if (p.u.uHue) g.uniform1f(p.u.uHue, hue); if (p.u.uSpeed) g.uniform1f(p.u.uSpeed, speed); if (p.u.uAmount) g.uniform1f(p.u.uAmount, intensity); if (p.u.uReflSteps) g.uniform1f(p.u.uReflSteps, reflSteps); if (p.u.uTrack) g.uniform1f(p.u.uTrack, trackColor === "white" ? 1 : 0); if (p.u.uLine) g.uniform1f(p.u.uLine, lineDull); if (p.u.uCamPos) g.uniform3f(p.u.uCamPos, cam.pos[0], cam.pos[1], cam.pos[2]);
-                var P = pass.fs === "nether" && flight ? [1, flight.elapsed, flight.blend, flight.pov ? 1 : 0] : pass.p || [], Q = pass.fs === "nether" ? [wasRedirected ? 1 : 0] : pass.q || [];
+                var P = pass.fs === "nether" && flight ? [1, flight.elapsed, flight.blend, flight.pov ? 1 : 0] : pass.fs === "overworld" ? [portalBlend] : pass.p || [], Q = (pass.fs === "nether" || pass.fs === "overworld") ? [wasRedirected ? 1 : 0] : pass.q || [];
                 if (p.u.uP) g.uniform4f(p.u.uP, P[0] || 0, P[1] || 0, P[2] || 0, P[3] || 0);
                 if (p.u.uQ) g.uniform4f(p.u.uQ, Q[0] || 0, Q[1] || 0, Q[2] || 0, Q[3] || 0);
                 if (p.u.uCam) g.uniform4f(p.u.uCam, cam.a, cam.b, cam.near, cam.far);
@@ -1387,7 +1415,7 @@
             }
         } finally {
             // decide where the game draws next frame, then put its state back
-            redirectActive = !!((enabled || nether) && light && light.dir && !light.failed && ensureMain());
+            redirectActive = !!((enabled || customWorld) && light && light.dir && !light.failed && ensureMain());
             restoreState(state);
         }
         stats.passes = drawn;
