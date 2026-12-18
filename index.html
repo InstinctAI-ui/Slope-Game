@@ -106,8 +106,7 @@ Slope game itself is by Y8 Games / IDnet, not by this fork.
             <h2 id="dev-title">Contact Instinct</h2>
             <button type="button" class="hud-btn" id="dev-close" autofocus>Close</button>
         </div>
-        <p id="dev-help">Send a Slope change for review. Tally hosts this form and keeps a copy of submissions.</p>
-        <iframe id="dev-form" title="Password-protected Slope change request" src="about:blank" referrerpolicy="no-referrer"></iframe>
+        <p id="dev-help" role="status">Checking whether devmode is open...</p>
     </dialog>
 
     <p class="ai-disclosure">Parts of this game have been coded using generative AI</p>
@@ -246,13 +245,70 @@ Slope game itself is by Y8 Games / IDnet, not by this fork.
 (function () {
     var typed = "", last = 0, word = "devmode";
     var panel = document.getElementById("dev-request");
-    var frame = document.getElementById("dev-form");
+    var help = document.getElementById("dev-help");
     var close = document.getElementById("dev-close");
+    var frame, timer, check;
+    var statusPath = "TemplateData/devmode-status.json";
+
+    function setHelp(message) {
+        if (help.textContent !== message) help.textContent = message;
+    }
+    function removeForm() {
+        if (!frame) return;
+        var restoreFocus = document.activeElement === frame;
+        frame.remove();
+        frame = null;
+        if (restoreFocus && panel.open) close.focus();
+    }
+    function clearCheck() {
+        clearTimeout(timer);
+        if (check) check.abort();
+        check = null;
+    }
+    async function refresh(form) {
+        var request = new AbortController();
+        check = request;
+        var deadline = setTimeout(function () { request.abort(); }, 6000);
+        var state;
+        try {
+            // Bust the edge cache as well as the browser cache; this file can change between game updates.
+            var url = new URL(statusPath, document.baseURI);
+            url.searchParams.set("t", Date.now());
+            var response = await fetch(url, { cache: "no-store", signal: request.signal });
+            if (response.ok) state = await response.json();
+        } catch (_) {
+            // Unknown status must not open the form.
+        } finally {
+            clearTimeout(deadline);
+        }
+        if (check !== request || !panel.open) return;
+        check = null;
+        if (state && state.open === true) {
+            setHelp("Send a Slope change for review. Tally hosts this form and keeps a copy of submissions.");
+            if (!frame) {
+                frame = document.createElement("iframe");
+                frame.id = "dev-form";
+                frame.title = "Password-protected Slope change request";
+                frame.referrerPolicy = "no-referrer";
+                frame.src = form.href;
+                panel.appendChild(frame);
+            }
+        } else {
+            removeForm();
+            setHelp(state && state.open === false
+                ? "Devmode is paused while the previous request is being worked on. Check back after it's done."
+                : "Devmode is temporarily unavailable. Try again in a moment.");
+        }
+        timer = setTimeout(function () { refresh(form); }, 15000);
+    }
     function open() {
         var form = new URL(panel.dataset.formUrl);
         if (form.protocol !== "https:" || form.hostname !== "tally.so" || form.port || !form.pathname.startsWith("/embed/")) return;
-        frame.src = form.href;
+        clearCheck();
+        removeForm();
+        setHelp("Checking whether devmode is open...");
         panel.showModal();
+        refresh(form);
     }
     ["keydown", "keyup", "keypress"].forEach(function (type) {
         window.addEventListener(type, function (event) {
@@ -280,7 +336,11 @@ Slope game itself is by Y8 Games / IDnet, not by this fork.
     });
     panel.addEventListener("keydown", function (event) { event.stopPropagation(); });
     panel.addEventListener("keyup", function (event) { event.stopPropagation(); });
-    panel.addEventListener("close", function () { frame.src = "about:blank"; });
+    panel.addEventListener("close", function () {
+        if (panel.open) return;
+        clearCheck();
+        removeForm();
+    });
     close.addEventListener("click", function () { panel.close(); });
 })();
     </script>
