@@ -1789,16 +1789,15 @@
     }
     if (document.readyState === "loading") document.addEventListener("DOMContentLoaded", initFpsCounter); else initFpsCounter();
 
-    // Pace render callbacks separately from Unity's physics clock. With VSync off we
-    // don't wait for a display refresh; the browser still controls final compositing.
-    // Use the real clock so a paused game continues to render and can resume normally.
-    var KEY_VSYNC = "slope-mod.vsync.enabled", KEY_CAP = "slope-mod.frameCap";
-    var vsyncOn = lsGet(KEY_VSYNC) !== "0", capStep = parseInt(lsGet(KEY_CAP), 10);
+    // Schedule through the browser's display-synced animation frames. The optional
+    // frame cap can skip refreshes. Use the real clock so pause and resume still render.
+    var KEY_CAP = "slope-mod.frameCap";
+    var capStep = parseInt(lsGet(KEY_CAP), 10);
     if (!(capStep >= 1 && capStep <= 25)) capStep = 25;
     var resetPacer;
     (function installFramePacer() {
         var rawRaf = window.requestAnimationFrame.bind(window), rawCaf = window.cancelAnimationFrame.bind(window);
-        var queue = new Map(), running = null, nextId = 1, frame = 0, timer = 0, epoch = 0, due = 0, chan = new MessageChannel();
+        var queue = new Map(), running = null, nextId = 1, frame = 0, epoch = 0, due = 0;
         function interval() { return capStep >= 25 ? 0 : 1000 / (capStep * 10); }
         function deliver(t, now) {
             var iv = interval();
@@ -1811,39 +1810,20 @@
             kick();
         }
         function kick() {
-            if (!queue.size || frame || timer) return;
+            if (!queue.size || frame) return;
             var generation = epoch;
-            if (vsyncOn || document.hidden) {
-                frame = rawRaf(function (t) {
-                    if (generation !== epoch) return;
-                    frame = 0;
-                    var now = realPerfNow();
-                    if (interval() && now + 0.8 < due) { kick(); return; }
-                    deliver(t, now);
-                });
-            } else if (interval()) {
-                timer = setTimeout(function () {
-                    if (generation !== epoch) return;
-                    timer = 0;
-                    var now = realPerfNow();
-                    if (now + 0.3 < due) { kick(); return; }
-                    deliver(now, now);
-                }, Math.max(0, Math.ceil(due - realPerfNow())));
-            } else {
-                // A posted message yields to input; it avoids the nested timeout's 4 ms floor.
-                timer = -1; chan.port2.postMessage(generation);
-            }
+            frame = rawRaf(function (t) {
+                if (generation !== epoch) return;
+                frame = 0;
+                var now = realPerfNow();
+                if (interval() && now + 0.8 < due) { kick(); return; }
+                deliver(t, now);
+            });
         }
-        chan.port1.onmessage = function (e) {
-            if (e.data !== epoch || timer !== -1) return;
-            timer = 0;
-            var now = realPerfNow(); deliver(now, now);
-        };
         resetPacer = function () {
             epoch++; due = 0;
             if (frame) rawCaf(frame);
-            if (timer > 0) clearTimeout(timer);
-            frame = 0; timer = 0; kick();
+            frame = 0; kick();
         };
         document.addEventListener("visibilitychange", resetPacer);
         window.requestAnimationFrame = function (cb) {
@@ -1855,11 +1835,7 @@
         };
     })();
     function initFrameSettings() {
-        var box = document.getElementById("hud-vsync"), cap = document.getElementById("hud-cap"), val = document.getElementById("hud-cap-val");
-        if (box) {
-            box.checked = vsyncOn;
-            box.addEventListener("change", function () { vsyncOn = box.checked; lsSet(KEY_VSYNC, vsyncOn ? "1" : "0"); resetPacer(); });
-        }
+        var cap = document.getElementById("hud-cap"), val = document.getElementById("hud-cap-val");
         if (cap) {
             var show = function () { if (val) val.textContent = capStep >= 25 ? "Unlimited" : String(capStep * 10); };
             cap.value = capStep; show();

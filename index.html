@@ -10,7 +10,7 @@
     <link rel="stylesheet" href="TemplateData/style.css">
     <link rel="stylesheet" href="TemplateData/mod.css?v=nether-descent">
     <script src="TemplateData/gl-state.js"></script>
-    <script src="TemplateData/shaders.js?v=nether-biomes"></script>
+    <script src="TemplateData/shaders.js?v=title-text-contrast"></script>
     <script src="TemplateData/performance.js"></script>
     <script src="TemplateData/track-ground-meshes.js"></script>
     <script src="TemplateData/track-ground.js"></script>
@@ -18,7 +18,7 @@
     <script src="TemplateData/ramps.js?v=nether"></script>
     <script src="TemplateData/julien.js"></script>
     <script src="TemplateData/nether.js?v=nether-closed-sides"></script>
-    <script src="TemplateData/mod.js?v=nether-title-draws"></script>
+    <script src="TemplateData/mod.js?v=display-sync"></script>
     <script src="TemplateData/UnityProgress.js"></script>
     <script src="TemplateData/unityloader41.js"></script>
     <style>
@@ -33,8 +33,10 @@
             transform: translateX(-50%); max-width: 85vw; padding: 8px 12px; border-radius: 6px;
             background: #151515; color: #fff; font: 14px/1.4 system-ui, sans-serif; text-align: center; pointer-events: none; }
         .ai-disclosure { display: none; position: fixed; z-index: 9; inset-inline: 12px; bottom: max(8px, env(safe-area-inset-bottom));
-            margin: 0; color: #b8b8b8; font: 12px/1.25 system-ui, sans-serif; text-align: center;
+            margin: 0; color: #fff; font: 12px/1.25 system-ui, sans-serif; text-align: center;
             text-shadow: 0 1px 2px #000; pointer-events: none; }
+        [data-slope-light="sunny"] .ai-disclosure,
+        [data-slope-light="sunset"] .ai-disclosure { color: #000; text-shadow: 0 1px 2px #fff; }
         .slope-title .ai-disclosure { display: block; }
         .touch-controls { display: none; }
         @media (any-pointer: coarse) {
@@ -158,7 +160,6 @@ Slope game itself is by Y8 Games / IDnet, not by this fork.
             <option value="both">Both</option>
         </select>
                 <label class="hud-label" for="hud-fps" title="Show the frame rate in the bar at the top of the screen">Show FPS</label><input id="hud-fps" type="checkbox">
-                <label class="hud-label" for="hud-vsync" title="When off, game frames can run independently of display refresh. The frame cap still applies.">VSync</label><input id="hud-vsync" type="checkbox" checked>
                 <label class="hud-label" for="hud-cap" title="Frame cap: 10 to 240 fps in steps of 10, then unlimited">Frame cap <span id="hud-cap-val">Unlimited</span></label>
                 <input id="hud-cap" class="hud-range" type="range" min="1" max="25" step="1" value="25" title="Frame cap">
                 <label class="hud-label" for="hud-coins"title="Collectable coins on the hard parts of the course: tunnel tops, the jump lips, the edges of thin and tilted lanes; each one is a point">Coins</label><input id="hud-coins" type="checkbox">
