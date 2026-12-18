@@ -248,8 +248,33 @@ Slope game itself is by Y8 Games / IDnet, not by this fork.
     var help = document.getElementById("dev-help");
     var close = document.getElementById("dev-close");
     var frame, timer, check;
-    var statusPath = "TemplateData/devmode-status.json";
+    var form = new URL(panel.dataset.formUrl);
+    var formMatch = /^\/embed\/([a-zA-Z0-9]+)\/?$/.exec(form.pathname);
+    if (form.origin !== "https://tally.so" || !formMatch) return;
+    var formId = formMatch[1];
+    var statusUrl = new URL("TemplateData/devmode-status.json", document.baseURI);
+    var pendingKey = "slope.devmode.pending:" + statusUrl.pathname;
+    var pendingFor = 10 * 60 * 1000;
+    var pendingUntil = readPending();
 
+    // The game can freeze Date.now(); the intake gate must use wall time.
+    function wallTime() { return new Date().getTime(); }
+    function readPending() {
+        try { return Number(localStorage.getItem(pendingKey)) || 0; }
+        catch (_) { return 0; }
+    }
+    function writePending(until) {
+        var previous = pendingUntil;
+        pendingUntil = until;
+        try {
+            if (until) localStorage.setItem(pendingKey, String(until));
+            else if (readPending() === previous) localStorage.removeItem(pendingKey);
+        } catch (_) { /* Keep the in-memory lock if storage is unavailable. */ }
+    }
+    function showPending() {
+        removeForm();
+        setHelp("Request received. Devmode is paused here while the site updates.");
+    }
     function setHelp(message) {
         if (help.textContent !== message) help.textContent = message;
     }
@@ -265,15 +290,15 @@ Slope game itself is by Y8 Games / IDnet, not by this fork.
         if (check) check.abort();
         check = null;
     }
-    async function refresh(form) {
+    async function refresh() {
         var request = new AbortController();
         check = request;
         var deadline = setTimeout(function () { request.abort(); }, 6000);
         var state;
         try {
             // Bust the edge cache as well as the browser cache; this file can change between game updates.
-            var url = new URL(statusPath, document.baseURI);
-            url.searchParams.set("t", Date.now());
+            var url = new URL(statusUrl);
+            url.searchParams.set("t", wallTime());
             var response = await fetch(url, { cache: "no-store", signal: request.signal });
             if (response.ok) state = await response.json();
         } catch (_) {
@@ -283,7 +308,12 @@ Slope game itself is by Y8 Games / IDnet, not by this fork.
         }
         if (check !== request || !panel.open) return;
         check = null;
-        if (state && state.open === true) {
+        // Once the site confirms closed, the published flag takes over. If that never happens,
+        // the local lock expires, but a fresh open flag is still required to show the form.
+        if (pendingUntil && ((state && state.open === false) || pendingUntil <= wallTime())) writePending(0);
+        if (pendingUntil > wallTime()) {
+            showPending();
+        } else if (state && state.open === true) {
             setHelp("Send a Slope change for review. Tally hosts this form and keeps a copy of submissions.");
             if (!frame) {
                 frame = document.createElement("iframe");
@@ -299,17 +329,38 @@ Slope game itself is by Y8 Games / IDnet, not by this fork.
                 ? "Devmode is paused while the previous request is being worked on. Check back after it's done."
                 : "Devmode is temporarily unavailable. Try again in a moment.");
         }
-        timer = setTimeout(function () { refresh(form); }, 15000);
+        timer = setTimeout(refresh, 15000);
     }
     function open() {
-        var form = new URL(panel.dataset.formUrl);
-        if (form.protocol !== "https:" || form.hostname !== "tally.so" || form.port || !form.pathname.startsWith("/embed/")) return;
         clearCheck();
         removeForm();
-        setHelp("Checking whether devmode is open...");
+        if (pendingUntil > wallTime()) showPending();
+        else setHelp("Checking whether devmode is open...");
         panel.showModal();
-        refresh(form);
+        refresh();
     }
+    window.addEventListener("message", function (event) {
+        if (!panel.open || !frame || event.origin !== form.origin || event.source !== frame.contentWindow ||
+            typeof event.data !== "string") return;
+        var message;
+        try { message = JSON.parse(event.data); } catch (_) { return; }
+        if (!message || message.event !== "Tally.FormSubmitted" || !message.payload || message.payload.formId !== formId) return;
+        // Store only an expiry, never the submission or its answers.
+        writePending(wallTime() + pendingFor);
+        showPending();
+    });
+    window.addEventListener("storage", function (event) {
+        if (event.key !== pendingKey && event.key !== null) return;
+        var wasPending = pendingUntil > wallTime();
+        pendingUntil = readPending();
+        if (!panel.open) return;
+        if (pendingUntil > wallTime()) showPending();
+        else if (wasPending) {
+            // Discard a check started before the other tab saw the published closure.
+            clearCheck();
+            refresh();
+        }
+    });
     ["keydown", "keyup", "keypress"].forEach(function (type) {
         window.addEventListener(type, function (event) {
             var target = event.target;
