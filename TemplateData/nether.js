@@ -8,38 +8,82 @@
     var WASTES=0, CRIMSON=1, WARPED=2, BASALT=3, SOUL=4;
     var names = ['Nether Wastes', 'Crimson Forest', 'Warped Forest', 'Basalt Deltas', 'Soul Sand Valley'];
     var LAVA=5, GLOW=6, STEM=7, CRIMSON_CAP=8, WARPED_CAP=9, SOUL_FIRE=10, BONE=11, QUARTZ=12;
-    // The same vertices carry surface lighting and a material slot. Fragment colors are
-    // kept intact by marking the scene target's alpha, leaving Unity's red track grade alone.
-    var VS = 'attribute vec3 aPos; attribute vec2 aFace; uniform mat4 uVP; varying vec3 vPos; varying vec2 vFace; void main(){vPos=aPos;vFace=aFace;gl_Position=uVP*vec4(aPos,1.);}';
+    var WARPED_STEM=13, BASALT_COLUMN=14;
+    // Original surface art. Work in the face plane, stamp broad shapes onto a pixel
+    // grid, and let the voxel silhouettes and face lighting do most of the work.
+    // The alpha tag lets the Nether post-process keep the terrain's own colors.
+    var VS = 'attribute vec3 aPos; attribute vec3 aFace; uniform mat4 uVP; varying vec3 vPos; varying vec3 vFace; void main(){vPos=aPos;vFace=aFace;gl_Position=uVP*vec4(aPos,1.);}';
     var FS = [
-        'precision highp float; varying vec3 vPos; varying vec2 vFace; uniform float uTime;',
-        'float hash(vec3 p){p=fract(p*vec3(.1031,.11369,.13787));p+=dot(p,p.yzx+19.19);return fract((p.x+p.y)*p.z);}',
+        'precision highp float; varying vec3 vPos; varying vec3 vFace; uniform float uTime;',
+        'float hash(vec2 p){p=fract(p*vec2(.1031,.11369));p+=dot(p,p.yx+19.19);return fract((p.x+p.y)*p.x);}',
+        'float stamp(vec2 p,vec2 lo,vec2 hi){vec2 m=step(lo,p)*(1.-step(hi,p));return m.x*m.y;}',
+        // Staggered ten-by-eight tiles, with an off-center chipped corner and a narrow shadow.
+        'vec2 slab(vec2 px){float shift=5.*mod(floor(px.y/8.),2.);return vec2(px.x+shift,px.y);}',
         'void main(){',
-        ' vec3 p=vec3(vPos.x,(vPos.y+vPos.z)*.70710678,(vPos.z-vPos.y)*.70710678), cell=floor(p*2.6+.005);',
-        ' float h=hash(cell), broad=hash(floor(cell/3.)), blob=hash(floor(cell/9.));',
-        ' float t=h*.26+broad*.42+blob*.32, mat=vFace.y;',
-        ' vec3 low, high; float light=vFace.x, tag=1.;',
-        ' if(mat<.5){low=vec3(.18,.067,.071);high=vec3(.67,.28,.22);}',
-        ' else if(mat<1.5){low=vec3(.17,.025,.058);high=vec3(.61,.14,.22);}',
-        ' else if(mat<2.5){low=vec3(.069,.13,.14);high=vec3(.24,.49,.43);}',
-        ' else if(mat<3.5){low=vec3(.082,.078,.101);high=vec3(.36,.33,.39);t=mix(t,hash(floor(cell*vec3(.45,.12,.45))),.38);}',
-        ' else if(mat<4.5){low=vec3(.135,.084,.105);high=vec3(.52,.34,.275);}',
-        ' else if(mat<5.5){',
-        '   vec3 q=floor(vec3(p.x+uTime*.36,0.,p.z+uTime*.18)*2.);',
-        '   float f=hash(q)*.34+hash(floor(q/3.))*.41+hash(floor(q/7.))*.25;',
-        '   t=max((1.-smoothstep(.034,.17,abs(f-.57)))*.75,f*.60);',
-        '   low=vec3(.74,.18,.027);high=vec3(1.,.79,.16);light=.93;tag=2.;',
-        ' } else if(mat<6.5){low=vec3(.61,.27,.08);high=vec3(1.,.78,.34);light=.97;tag=2.;}',
-        ' else if(mat<7.5){low=vec3(.12,.052,.10);high=vec3(.48,.23,.27);t=mix(t,hash(vec3(cell.x,0.,cell.z)),.55);}',
-        ' else if(mat<8.5){low=vec3(.34,.042,.10);high=vec3(.91,.25,.32);}',
-        ' else if(mat<9.5){low=vec3(.055,.20,.19);high=vec3(.23,.74,.59);}',
-        ' else if(mat<10.5){low=vec3(.058,.38,.53);high=vec3(.35,.97,1.);t=fract(t+uTime*.9);light=.95;tag=2.;}',
-        ' else if(mat<11.5){low=vec3(.39,.29,.23);high=vec3(.85,.76,.58);}',
-        ' else {low=vec3(.46,.34,.33);high=vec3(.89,.77,.72);}',
-        ' gl_FragColor=vec4(mix(low,high,t)*light,tag/255.);',
+        ' vec3 p=vec3(vPos.x,(vPos.y+vPos.z)*.70710678,(vPos.z-vPos.y)*.70710678);',
+        ' vec2 uv=vFace.z<.5?p.zy:(vFace.z<1.5?p.xz:p.xy);',
+        ' bool top=vFace.z>.5&&vFace.z<1.5;',
+        ' vec2 px=floor(uv*2.+.002), til=slab(px), q=mod(til,vec2(10.,8.));',
+        ' float patch=hash(floor(til/vec2(10.,8.))), grain=hash(floor(px/vec2(4.,3.)));',
+        ' float chip=max(stamp(q,vec2(1.,2.),vec2(5.,4.)),stamp(q,vec2(3.,4.),vec2(8.,5.)));',
+        ' float seam=max(stamp(q,vec2(5.,0.),vec2(10.,1.)),stamp(q,vec2(9.,1.),vec2(10.,3.)));',
+        ' float mat=vFace.y, light=vFace.x, tag=1.; vec3 c;',
+        // Five distinct ground paints, with large fields of base color and only occasional marks.
+        ' if(mat<.5){',
+        '   c=mix(vec3(.52,.185,.17),vec3(.61,.244,.214),step(.56,patch));',
+        '   c+=vec3(.067,.028,.024)*chip*step(.48,patch)-vec3(.067,.035,.032)*seam*step(patch,.54);',
+        ' } else if(mat<1.5){',
+        '   c=mix(vec3(.45,.10,.19),vec3(.51,.126,.221),step(.50,patch));',
+        '   c+=vec3(.073,.024,.030)*chip*step(.40,patch);',
+        ' } else if(mat<2.5){',
+        '   c=mix(vec3(.12,.37,.33),vec3(.153,.43,.36),step(.51,patch));',
+        '   c+=vec3(.026,.069,.054)*chip*step(.40,patch);',
+        ' } else if(mat<3.5){',
+        '   c=mix(vec3(.255,.227,.27),vec3(.31,.273,.315),step(.53,patch));',
+        '   c-=vec3(.060,.047,.050)*seam*step(.29,patch);',
+        ' } else if(mat<4.5){',
+        '   c=mix(vec3(.445,.292,.23),vec3(.50,.34,.264),step(.53,patch));',
+        '   float print=stamp(q,vec2(2.,2.),vec2(4.,3.))+stamp(q,vec2(6.,4.),vec2(8.,5.));',
+        '   c-=vec3(.063,.047,.038)*print*step(.33,patch);',
+        ' } else if(mat<5.5){',
+        // Slow-moving lava ribbons, broken into clean terraces instead of noisy gradients.
+        '   vec2 a=floor(p.xz*1.6+.002)/1.6;',
+        '   float wave=sin(a.x*.53+a.y*.28+uTime*.8)+.47*sin(a.y*.73-a.x*.17-uTime*.51);',
+        '   c=vec3(.97,.36,.065);',
+        '   c=mix(c,vec3(.86,.235,.058),step(wave,-.54));',
+        '   c=mix(c,vec3(1.,.57,.11),step(.58,wave));',
+        '   c=mix(c,vec3(1.,.77,.26),step(1.19,wave));',
+        '   light=1.;tag=2.;',
+        ' } else if(mat<6.5){',
+        '   c=mix(vec3(.96,.57,.18),vec3(1.,.79,.35),step(.52,hash(px)));light=.98;tag=2.;',
+        ' } else if(mat<7.5||(mat>12.5&&mat<13.5)){',
+        // Stems get vertical stripes on the sides and a lighter cut end.
+        '   float stripe=step(.52,hash(vec2(px.x,2.)));',
+        '   if(mat<7.5) c=mix(vec3(.365,.158,.22),vec3(.49,.244,.295),stripe);',
+        '   else c=mix(vec3(.13,.32,.33),vec3(.19,.43,.43),stripe);',
+        '   if(top) c+=vec3(.09,.088,.074);',
+        ' } else if(mat<9.5){',
+        // The two canopy colors share a large, asymmetric growth motif.
+        '   vec2 fleck=mod(px,vec2(7.,6.));',
+        '   float pores=max(stamp(fleck,vec2(1.,1.),vec2(3.,2.)),stamp(fleck,vec2(4.,3.),vec2(5.,5.)));',
+        '   if(mat<8.5) c=vec3(.76,.208,.253)+vec3(.095,.056,.043)*pores;',
+        '   else c=vec3(.175,.61,.51)+vec3(.070,.106,.083)*pores;',
+        ' } else if(mat<10.5){',
+        '   float pulse=step(.58,fract(grain+floor(uTime*5.)*.19));',
+        '   c=mix(vec3(.104,.645,.74),vec3(.41,.92,.93),pulse);light=.98;tag=2.;',
+        ' } else if(mat<11.5){',
+        '   c=mix(vec3(.69,.56,.43),vec3(.81,.71,.55),step(.38,hash(floor(px/vec2(3.,5.)))));',
+        ' } else if(mat<12.5){',
+        '   c=mix(vec3(.66,.48,.405),vec3(.87,.73,.62),step(.40,grain));',
+        ' } else {',
+        '   float ridge=step(.53,hash(vec2(px.x,1.)));',
+        '   if(top)c=mix(vec3(.355,.317,.37),vec3(.43,.39,.433),step(.5,patch));',
+        '   else c=mix(vec3(.235,.212,.25),vec3(.35,.315,.36),ridge);',
+        ' }',
+        ' gl_FragColor=vec4(c*light,tag/255.);',
         '}'
     ].join('\n');
-    var faces = [[0,4,6,2,.73],[1,3,7,5,.77],[0,1,5,4,.54],[2,6,7,3,1],[0,2,3,1,.75],[4,5,7,6,.84]];
+    var faces = [[0,4,6,2,.76,0],[1,3,7,5,.83,0],[0,1,5,4,.58,1],[2,6,7,3,1,1],[0,2,3,1,.79,2],[4,5,7,6,.89,2]];
     var order = [0,1,2,0,2,3];
     function prism(a,x,y,z,w,h,d,kind,dx,dy) {
         dx=dx||0;dy=dy||0;
@@ -47,7 +91,7 @@
             var i=faces[f][order[j]], tail=i&4, up=y+(i&2?h:0)+(tail?dy:0), s=z+(tail?d:0);
             // Rotate from track coordinates to world coordinates. All faces, including lava,
             // sit in the same 45-degree frame as the straight course without rotating gravity.
-            a.push(x+(i&1?w:0)+(tail?dx:0),(up-s)*R,(up+s)*R,faces[f][4],kind);
+            a.push(x+(i&1?w:0)+(tail?dx:0),(up-s)*R,(up+s)*R,faces[f][4],kind,faces[f][5]);
         }
     }
     // Track draw origins come from Unity, not the ball, and still work with coins and ramps off.
@@ -113,7 +157,7 @@
                     var xx=x+3+rand()*9, zz=dz+rand()*3, w=4+rand()*4;
                     if(kind===CRIMSON||kind===WARPED) {
                         var trunk=9+Math.floor(rand()*11), cap=kind===CRIMSON?CRIMSON_CAP:WARPED_CAP;
-                        prism(a,xx,y,zz,2.2,trunk,2.3,kind===CRIMSON?STEM:WARPED);
+                        prism(a,xx,y,zz,2.2,trunk,2.3,kind===CRIMSON?STEM:WARPED_STEM);
                         prism(a,xx-3,y+trunk-3,zz-2,8,4.6,6.7,cap);
                         prism(a,xx-1.6,y+trunk+1.6,zz-1,5,1.8,4.9,cap);
                         if(rand()>.62) prism(a,xx+2,y+trunk-4.25,zz+.45,1.4,1.5,1.6,GLOW);
@@ -121,7 +165,7 @@
                     } else if(kind===BASALT) {
                         for(var col=0;col<4;col++) {
                             var tall=9+Math.floor(rand()*11)*2;
-                            prism(a,xx+col*2.3,y,zz+(col%2)*2,2.25,tall,3.8,BASALT);
+                            prism(a,xx+col*2.3,y,zz+(col%2)*2,2.25,tall,3.8,BASALT_COLUMN);
                         }
                     } else if(kind===SOUL) {
                         if(rand()>.49) {
@@ -198,11 +242,11 @@
             if(r.key!==key){
                 var batch=new Float32Array(total),offset=0;
                 arrays.forEach(function(data){batch.set(data,offset);offset+=data.length;});
-                g.bufferData(gl.ARRAY_BUFFER,batch,gl.STATIC_DRAW);r.key=key;r.count=total/5;
+                g.bufferData(gl.ARRAY_BUFFER,batch,gl.STATIC_DRAW);r.key=key;r.count=total/6;
             }
             g.useProgram(r.prog);g.uniformMatrix4fv(r.vp,false,vp);g.uniform1f(r.time,performance.now()/1000);
-            g.enableVertexAttribArray(0);g.vertexAttribPointer(0,3,gl.FLOAT,false,20,0);
-            g.enableVertexAttribArray(1);g.vertexAttribPointer(1,2,gl.FLOAT,false,20,12);
+            g.enableVertexAttribArray(0);g.vertexAttribPointer(0,3,gl.FLOAT,false,24,0);
+            g.enableVertexAttribArray(1);g.vertexAttribPointer(1,3,gl.FLOAT,false,24,12);
             g.enable(gl.DEPTH_TEST);g.depthFunc(gl.LEQUAL);g.depthMask(true);g.disable(gl.CULL_FACE);g.disable(gl.BLEND);g.disable(gl.SCISSOR_TEST);g.disable(gl.STENCIL_TEST);g.colorMask(true,true,true,true);
             g.drawArrays(gl.TRIANGLES,0,r.count); chunks=arrays.length; draws++; last=along;
         } finally {
