@@ -108,6 +108,7 @@
         "uniform sampler2D uDepth;",   // the scene's depth (lighting passes)
         "uniform vec2 uRes;",          // output size in pixels
         "uniform vec2 uTexel;",        // 1 / input size
+        "uniform vec2 uShadowRes;",    // dimensions of the half-resolution shadow mask (uTex2)
         "uniform float uTime;",        // seconds
         "uniform float uHue;",         // 0..1, cycles every HUE_PERIOD
         "uniform float uSpeed;",       // 0..1, ball speed
@@ -171,17 +172,47 @@
         "  vec3 n = normalize(cross(ddx, ddy));",
         "  return dot(n, -P) < 0.0 ? -n : n;",
         "}",
-        // screen-space shadow ray: march from P toward the light, shadowed when the depth buffer is in front of the ray
-        "float shadowRay(vec3 P, vec3 N, vec3 L, float softness) {",
-        "  float dist = -P.z; float stp = max(0.06, 0.02 * dist); vec3 p = P + N * stp * 1.5; float hits = 0.0;",
+        // Directional soft shadows use a half-size visibility buffer shared by all lit presets and dimensions.
+        // Store the receiver's log depth in two channels. Reconstruct with a plane-aware bilinear filter:
+        // ordinary bilinear filtering blurs the shadow from a foreground block across the track behind it.
+        "vec2 shadowUv(vec2 uv) { return (floor(uv / uTexel) + 0.5) * uTexel; }",
+        "vec2 packShadowDepth(float z) {",
+        "  float code = floor(clamp(log2(1.0 + z) / 16.0, 0.0, 1.0) * 65534.0 + 0.5);",
+        "  return vec2(floor(code / 256.0), mod(code, 256.0)) / 255.0;",
+        "}",
+        "float shadowRay(vec3 P, vec3 N, vec3 L, float phase) {",
+        "  float z = -P.z, stp = max(0.06, 0.018 * z); vec3 p = P + N * stp * 1.12 - L * stp * phase;",
+        "  float shadow = 0.0;",
         "  for (int i = 0; i < 16; i++) {",
         "    p += L * stp; if (p.z > -uCam.z) break;",
         "    vec3 q = proj(p); if (q.x < 0.0 || q.x > 1.0 || q.y < 0.0 || q.y > 1.0) break;",
-        "    float bz = linZ(depthAt(q.xy)); float diff = q.z - bz;",
-        "    if (diff > max(stp * 0.5, 0.015 * q.z) && diff < stp * 8.0) { hits += 1.0; if (hits >= softness) break; }",
+        "    float diff = q.z - linZ(depthAt(q.xy));",
+        "    float bias = max(stp * 0.34, 0.010 * q.z);",
+        // Smooth both front intersection and thickness rejection, rather than count binary hits.
+        "    float cover = smoothstep(bias, bias + stp * 0.60, diff) * (1.0 - smoothstep(stp * 3.0, stp * 7.5, diff));",
+        "    float edge = min(min(q.x, 1.0 - q.x), min(q.y, 1.0 - q.y));",
+        "    cover *= smoothstep(0.0, 0.028, edge) * (1.0 - smoothstep(12.0, 16.0, float(i)));",
+        "    shadow = max(shadow, cover); if (shadow > 0.995) break;",
         "    stp *= 1.14;",
         "  }",
-        "  return 1.0 - min(1.0, hits / softness);",
+        "  return shadow;",
+        "}",
+        "vec2 shadowTap(vec2 cell, vec3 P, vec3 N, float weight) {",
+        "  vec2 uv = (clamp(cell, vec2(0.0), uShadowRes - 1.0) + 0.5) / uShadowRes;",
+        "  vec4 tap = texture2D(uTex2, uv);",
+        "  float z = exp2(dot(tap.gb, vec2(65280.0, 255.0)) * (16.0 / 65534.0)) - 1.0;",
+        "  vec3 Q = viewPos(shadowUv(uv), z); float lz = -P.z;",
+        "  float plane = abs(dot(N, Q - P)), delta = abs(z - lz);",
+        "  weight *= (1.0 - smoothstep(0.0025 * lz + 0.006, 0.011 * lz + 0.025, plane)) * (1.0 - smoothstep(0.07 * lz, 0.18 * lz + 0.04, delta));",
+        "  return vec2(tap.r * weight, weight);",
+        "}",
+        "float softShadow(vec3 P, vec3 N) {",
+        "  vec2 at = vUv * uShadowRes - 0.5, cell = floor(at), f = fract(at);",
+        "  vec2 k = shadowTap(cell, P, N, (1.0-f.x)*(1.0-f.y));",
+        "  k += shadowTap(cell + vec2(1.,0.), P, N, f.x*(1.0-f.y));",
+        "  k += shadowTap(cell + vec2(0.,1.), P, N, (1.0-f.x)*f.y);",
+        "  k += shadowTap(cell + vec2(1.,1.), P, N, f.x*f.y);",
+        "  return mix(1.0, k.x / max(0.001, k.y), smoothstep(0.0, 0.25, k.y));",
         "}",
         // screen-space reflection: march the reflected ray, return the colour it hits (black when it leaves the screen)
         // marchRefl traces the mirror ray through the depth buffer and returns the colour of frame t where it lands.
@@ -214,8 +245,7 @@
         "  float b = mix(mix(hash3(i + vec3(0.0, 0.0, 1.0)), hash3(i + vec3(1.0, 0.0, 1.0)), f.x), mix(hash3(i + vec3(0.0, 1.0, 1.0)), hash3(i + vec3(1.0, 1.0, 1.0)), f.x), f.y);",
         "  return mix(a, b, f.z); }",
         // ---- Ray Tracing (Experimental) helpers. uQ.w = 1 on a lighting pass when ray tracing is on: its shadows
-        // come from rtShadow (uTex2, full size) and its ambient occlusion from rtTrace (uTex3, half size, r)
-        // instead of its own shadow ray and SSAO, so only the ray-traced versions are in the frame.
+        // use the shared shadow visibility mask and get ambient occlusion from rtTrace (uTex3, half size, r).
         "float ign(vec2 p) { return fract(52.9829189 * fract(dot(p, vec2(0.06711056, 0.00583715)))); }",   // interleaved gradient noise: even, blur-friendly
         "vec3 cosDir(vec3 N, vec2 r) {",
         "  vec3 T = normalize(abs(N.y) < 0.9 ? cross(N, vec3(0.0, 1.0, 0.0)) : cross(N, vec3(1.0, 0.0, 0.0))); vec3 B = cross(N, T);",
@@ -228,7 +258,6 @@
         "    float w = 1.0 / (1.0 + abs(linZ(depthAt(q)) - lz) / max(0.01 * lz, 0.02)); s += texture2D(t, q).r * w; ws += w; }",
         "  return s / ws;",
         "}",
-        "float rtShadowAt(vec2 uv) { return rtFilter(uTex2, uv, 1.0); }",
         "float rtAoAt(vec2 uv) { return 1.0 - 0.8 * rtFilter(uTex3, uv, 2.0); }",
         "vec3 worldLighting(vec3 c, float lz, bool hotWorld) {",
         "  if (uQ.y < 0.5 && !rtMode()) return c;",
@@ -237,7 +266,7 @@
         "  vec3 P = viewPos(vUv, lz), N = normalAt(vUv, P), L = normalize(uLight.xyz);",
         "  float ndl = max(0., dot(N, L)), sh = 1.;",
         "  if (ndl > .01 && lz < 720.) {",
-        "    float traced = rtMode() ? rtShadowAt(vUv) : shadowRay(P, N, L, 2.0);",
+        "    float traced = softShadow(P, N);",
         "    sh = mix(traced, 1., smoothstep(450., 720., lz));",
         "  }",
         "  vec3 amb = uQ.y < 1.5 ? vec3(.61,.66,.74) : uQ.y < 2.5 ? vec3(.39,.32,.40) : vec3(.29,.34,.51);",
@@ -366,29 +395,21 @@
         // 16 steps and refining its hit with a binary search: r = occlusion, gba = the light the rays hit.
         // rtMix blurs that with a 5x5 depth/plane-aware filter and lights the frame with it. The chain runs
         // trace + mix three times, each bounce gathering from the previous bounce's lit frame (uP.x = bounce).
-        // rtShadow (full size): 4 jittered rays toward the light (a small cone, for soft edges), 24 steps each; r = lit.
-        rtShadow: [
+        // Two rays bracket the centre of the light in the image plane. Their separation grows with
+        // caster/receiver distance: contact edges stay tight and longer shadows gain a penumbra.
+        shadows: [
             "void main() {",
-            "  float d = depthAt(vUv);",
+            "  vec2 uv = shadowUv(vUv); float d = depthAt(uv);",
             "  if (uLight.w < 0.5 || isSky(d)) { gl_FragColor = vec4(1.0); return; }",
-            "  float lz = linZ(d); vec3 P = viewPos(vUv, lz); vec3 N = normalAt(vUv, P); vec3 L = normalize(uLight.xyz);",
-            "  if (dot(N, L) <= 0.0) { gl_FragColor = vec4(1.0); return; }",   // facing away: unlit by Lambert anyway
-            "  vec3 T = normalize(cross(L, abs(L.y) < 0.9 ? vec3(0.0, 1.0, 0.0) : vec3(1.0, 0.0, 0.0))); vec3 B = cross(L, T);",
-            "  float j = ign(floor(gl_FragCoord.xy)), j2 = ign(floor(gl_FragCoord.yx) + 31.0); float lit = 0.0;",
-            "  for (int r = 0; r < 4; r++) {",
-            "    float a = 6.2831853 * (j + float(r) * 0.25), rad = 0.035 * sqrt(fract(j2 + float(r) * 0.618034));",
-            "    vec3 D = normalize(L + (T * cos(a) + B * sin(a)) * rad);",
-            "    float stp = max(0.05, 0.015 * lz); vec3 p = P + N * stp * 1.5 + D * stp * j2; float hit = 0.0;",
-            "    for (int i = 0; i < 24; i++) {",
-            "      p += D * stp; if (p.z > -uCam.z) break;",
-            "      vec3 q = proj(p); if (q.x < 0.0 || q.x > 1.0 || q.y < 0.0 || q.y > 1.0) break;",
-            "      float diff = q.z - linZ(depthAt(q.xy));",
-            "      if (diff > max(stp * 0.5, 0.015 * q.z) && diff < stp * 8.0) { hit = 1.0; break; }",
-            "      stp *= 1.12;",
-            "    }",
-            "    lit += 1.0 - hit;",
-            "  }",
-            "  gl_FragColor = vec4(vec3(lit / 4.0), 1.0);",
+            "  float lz = linZ(d); vec2 z = packShadowDepth(lz);",
+            "  vec3 P = viewPos(uv, lz), N = normalAt(uv, P), L = normalize(uLight.xyz);",
+            "  if (dot(N, L) <= 0.001) { gl_FragColor = vec4(1.0, z, 1.0); return; }",
+            "  vec3 axis = cross(L, normalize(P));",
+            "  if (dot(axis, axis) < 0.0001) axis = cross(L, abs(L.y) < 0.9 ? vec3(0,1,0) : vec3(1,0,0));",
+            "  vec3 spread = normalize(axis) * uP.x;",
+            "  float a = shadowRay(P, N, normalize(L + spread), 0.15);",
+            "  float b = shadowRay(P, N, normalize(L - spread), 0.65);",
+            "  gl_FragColor = vec4(1.0 - (a + b) * 0.5, z, 1.0);",
             "}"
         ].join("\n"),
         rtTrace: [
@@ -623,7 +644,7 @@
             "    float lz = linZ(d); dist = lz; vec3 P = viewPos(vUv, lz); vec3 N = normalAt(vUv, P);",
             "    float ndl = max(dot(N, L), 0.0);",
             "    float gl = whiteLine(c, emis); emis -= gl;",   // white track: grid lines are dull joints, not neon
-            "    float sh = rtMode() ? rtShadowAt(vUv) : (emis < 1.0 && ndl > 0.0 && uLightUV.w > 0.5) ? shadowRay(P, N, L, 3.0) : 1.0;",
+            "    float sh = (rtMode() || emis < 1.0) && ndl > 0.0 && hasDepth ? softShadow(P, N) : 1.0;",
             "    float upN = dot(uRot * N, SKY_UP);",
             "    vec3 amb = mix(horizon, zenith, 0.5 + 0.5 * upN) * 0.36 * (rtMode() ? rtAoAt(vUv) : 1.0);",
             "    vec3 direct = sunCol * 1.35 * ndl * sh;",
@@ -676,7 +697,7 @@
             "    float lz = linZ(d); dist = lz; vec3 P = viewPos(vUv, lz); vec3 N = normalAt(vUv, P);",
             "    float ndl = max(dot(N, L), 0.0);",
             "    float gl = whiteLine(c, emis); emis -= gl;",   // white track: grid lines are dull joints, not neon
-            "    float sh = rtMode() ? rtShadowAt(vUv) : (emis < 1.0 && ndl > 0.0 && uLightUV.w > 0.5) ? shadowRay(P, N, L, 2.0) : 1.0;",
+            "    float sh = (rtMode() || emis < 1.0) && ndl > 0.0 && hasDepth ? softShadow(P, N) : 1.0;",
             "    bgBlack = smoothstep(10.0, 22.0, lz) * (1.0 - emis);",   // background buildings/towers: plain black, as in Sunny
             "    vec3 amb = vec3(0.05, 0.065, 0.13) * (rtMode() ? rtAoAt(vUv) : 1.0);",
             "    vec3 direct = moonCol * 0.55 * ndl * sh;",
@@ -726,7 +747,7 @@
             "  if (hasDepth) {",
             "    float lz = linZ(d); dist = lz; vec3 P = viewPos(vUv, lz); vec3 N = normalAt(vUv, P);",
             "    float ndl = max(dot(N, L), 0.0);",
-            "    float sh = rtMode() ? rtShadowAt(vUv) : (emis < 1.0 && ndl > 0.0 && uLightUV.w > 0.5) ? shadowRay(P, N, L, 3.0) : 1.0;",
+            "    float sh = (rtMode() || emis < 1.0) && ndl > 0.0 && hasDepth ? softShadow(P, N) : 1.0;",
             "    float gl = whiteLine(c, emis); emis -= gl;",   // white track: grid lines are dull joints, not neon
             "    vec3 amb = vec3(0.07, 0.06, 0.12) * (rtMode() ? rtAoAt(vUv) : 1.0);",
             "    vec3 direct = sunCol * 2.6 * ndl * sh;",
@@ -760,7 +781,7 @@
             "  float lz = linZ(d); vec3 P = viewPos(vUv, lz); vec3 N = normalAt(vUv, P); vec3 L = uLight.xyz;",
             "  float ndl = max(dot(N, L), 0.0);",
             "  float gl = whiteLine(c, emis); emis -= gl;",   // grid lines are dull joints, not neon
-            "  vec3 surf = rtMode() ? dullLine(concreteAo(P, ndl * rtShadowAt(vUv), vec3(1.0), rtAoAt(vUv)), c, gl) : dullLine(concreteAo(P, ndl, vec3(1.0), 1.0), c, gl);",   // lighting Off: no shadows and no ambient occlusion, only the face shading
+            "  vec3 surf = rtMode() ? dullLine(concreteAo(P, ndl * softShadow(P, N), vec3(1.0), rtAoAt(vUv)), c, gl) : dullLine(concreteAo(P, ndl, vec3(1.0), 1.0), c, gl);",   // lighting Off: no shadows and no ambient occlusion, only the face shading
             "  surf = mix(surf, WHITE_BG, whiteFar(lz, emis));",
             "  gl_FragColor = vec4(mix(surf, c, emis), 0.0);",
             "}"
@@ -864,15 +885,21 @@
 
     // Light modes: a pass chain that turns "scene" (+ depth) into the lit frame. The final pass writes to
     // "lit" (or to the screen when the style has no passes); the style's "scene" inputs then read "lit".
+    // h3 can be reused by bloom once the lighting pass has consumed the shadow mask.
+    function shadowPass(mode) {
+        return { fs: "shadows", in: "scene", out: "h3", p: [mode === "sunset" ? 0.050 : mode === "night" ? 0.027 : 0.037] };
+    }
     var LIGHTS = {
         normal: { id: "normal", name: "Off", dir: null, passes: [] },
         sunny: { id: "sunny", name: "Sunny", dir: SUN_DIR, failed: false, passes: [
-            { fs: "sunny", in: "scene", out: "a" },
+            shadowPass("sunny"),
+            { fs: "sunny", in: "scene", out: "a", in2: "h3" },
             { fs: "rays", in: "a", out: "h1", p: [1.0, 0.955, 0.035] },
             { fs: "lcomp", in: "a", in2: "h1", in3: "h1", out: "lit", p: [1.0, 0.92, 0.72], q: [0] }
         ] },
         night: { id: "night", name: "Night", dir: MOON_DIR, failed: false, passes: [
-            { fs: "night", in: "scene", out: "a" },
+            shadowPass("night"),
+            { fs: "night", in: "scene", out: "a", in2: "h3" },
             { fs: "rays", in: "a", out: "h1", p: [1.0, 0.95, 0.045] },
             { fs: "bright", in: "a", out: "h2", p: [0.5] },
             { fs: "blur", in: "h2", out: "h3", p: [1, 0, 1.6] },
@@ -882,7 +909,8 @@
     };
     // Sunset: the sun sits straight ahead along the course axis, about 18 degrees above the lane.
     LIGHTS.sunset = { id: "sunset", name: "Sunset", dir: norm3([0.0, -0.454, 0.891]), fixedUV: [0.5, 0.6], failed: false, passes: [
-        { fs: "sunset", in: "scene", out: "a" },
+        shadowPass("sunset"),
+        { fs: "sunset", in: "scene", out: "a", in2: "h3" },
         { fs: "rays", in: "a", out: "h1", p: [1.0, 0.95, 0.05] },
         { fs: "bright", in: "a", out: "h2", p: [0.5] },
         { fs: "blur", in: "h2", out: "h3", p: [1, 0, 1.6] },
@@ -897,7 +925,7 @@
         if (!WORLD_LIGHTS[key]) {
             var base = LIGHTS[mode] || LIGHTS.normal;
             WORLD_LIGHTS[key] = { id: key, dir: base.dir || SUN_DIR, fixedUV: base.fixedUV, failed: false,
-                passes: [{ fs: world, in: "scene", out: "lit" }] };
+                passes: (mode === "normal" ? [] : [shadowPass(mode)]).concat([{ fs: world, in: "scene", in2: "h3", out: "lit" }]) };
         }
         return WORLD_LIGHTS[key];
     }
@@ -932,15 +960,18 @@
         var key = (base === WHITE_OFF ? "white-" : "") + base.id;
         var c = rtCache[key];
         if (c && c.base === base && c.steps === rtSteps) return c;
-        // With a lighting mode, rtShadow and rtTrace run first and the lighting pass takes its shadows and AO from
-        // them (q.w = 1) instead of its own shadow ray and SSAO; sky, neon glow, light shafts and bloom are kept.
-        var n = base.passes.length, pre = [], lp = [], src = "scene", aoMix = 0.75;
+        // Start with the same visibility pass, then add the experimental AO before lighting. Keep the
+        // sky, neon, light shafts, bounce and reflection passes on their original inputs.
+        var original = base.passes;
+        var baseHasShadow = original.length && original[0].fs === "shadows";
+        var shading = baseHasShadow ? original.slice(1) : original;
+        var n = shading.length, pre = [], lp = [], src = "scene", aoMix = 0.75;
         if (n) {
-            pre = [{ fs: "rtShadow", in: "scene", out: "b" }, { fs: "rtTrace", in: "scene", out: "h1", p: [3] }];
+            pre = [baseHasShadow ? original[0] : shadowPass(base.id), { fs: "rtTrace", in: "scene", out: "h1", p: [3] }];
             src = n === 1 ? "a" : "b";
-            lp = base.passes.map(function (p, i) {
+            lp = shading.map(function (p, i) {
                 var o = Object.assign({}, p);
-                if (i === 0) { o.in2 = "b"; o.in3 = "h1"; o.q = [0, 0, 0, 1]; }
+                if (i === 0) { o.in2 = "h3"; o.in3 = "h1"; o.q = [0, 0, 0, 1]; }
                 if (i === n - 1) o.out = src;
                 return o;
             });
@@ -1118,7 +1149,7 @@
         if (!g.getShaderParameter(sh, gl.COMPILE_STATUS)) { var log = g.getShaderInfoLog(sh); g.deleteShader(sh); throw new Error(log); }
         return sh;
     }
-    var UNIFORMS = ["uTex", "uTex2", "uTex3", "uTex4", "uDepth", "uRes", "uTexel", "uTime", "uHue", "uSpeed", "uAmount", "uReflSteps", "uTrack", "uLine", "uCamPos", "uP", "uQ", "uCam", "uRot", "uLight", "uLightUV"];
+    var UNIFORMS = ["uTex", "uTex2", "uTex3", "uTex4", "uDepth", "uRes", "uTexel", "uShadowRes", "uTime", "uHue", "uSpeed", "uAmount", "uReflSteps", "uTrack", "uLine", "uCamPos", "uP", "uQ", "uCam", "uRot", "uLight", "uLightUV"];
     function program(fsName) {
         var p = res.programs[fsName];
         if (p !== undefined) return p;
@@ -1434,6 +1465,7 @@
                 g.activeTexture(gl.TEXTURE4); g.bindTexture(gl.TEXTURE_2D, src4.tex); if (p.u.uTex4) g.uniform1i(p.u.uTex4, 4);
                 if (p.u.uTex) g.uniform1i(p.u.uTex, 0); if (p.u.uTex2) g.uniform1i(p.u.uTex2, 1); if (p.u.uTex3) g.uniform1i(p.u.uTex3, 2); if (p.u.uDepth) g.uniform1i(p.u.uDepth, 3);
                 if (p.u.uRes) g.uniform2f(p.u.uRes, ow, oh); if (p.u.uTexel) g.uniform2f(p.u.uTexel, 1 / src.w, 1 / src.h);
+                if (p.u.uShadowRes) g.uniform2f(p.u.uShadowRes, src2.w, src2.h);
                 if (p.u.uTime) g.uniform1f(p.u.uTime, t); if (p.u.uHue) g.uniform1f(p.u.uHue, hue); if (p.u.uSpeed) g.uniform1f(p.u.uSpeed, speed); if (p.u.uAmount) g.uniform1f(p.u.uAmount, intensity); if (p.u.uReflSteps) g.uniform1f(p.u.uReflSteps, reflSteps); if (p.u.uTrack) g.uniform1f(p.u.uTrack, trackColor === "white" ? 1 : 0); if (p.u.uLine) g.uniform1f(p.u.uLine, lineDull); if (p.u.uCamPos) g.uniform3f(p.u.uCamPos, cam.pos[0], cam.pos[1], cam.pos[2]);
                 var P = pass.fs === "nether" && flight ? [1, flight.elapsed, flight.blend, flight.pov ? 1 : 0] : pass.fs === "overworld" ? [portalBlend] : pass.p || [], Q = pass.q || [];
                 if (pass.fs === "nether" || pass.fs === "overworld") Q = [wasRedirected ? 1 : 0, Math.max(0, LIGHT_ORDER.indexOf(mode)), 0, Q[3]];
