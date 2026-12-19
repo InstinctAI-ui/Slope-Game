@@ -3,12 +3,13 @@
     'use strict';
     var ROW = 10, STEP = 60, BACK = 2, R = Math.SQRT1_2;
     // Match the original city's ~2,000-unit Unity camera far plane.
-    var HORIZON=2000, AHEAD=Math.ceil(HORIZON/STEP)+1, WING_CELL=120;
+    var HORIZON=2000, AHEAD=Math.ceil(HORIZON/STEP)+1, WING_GROUP_CELLS=8;
     var HALF=2040, NETHER_NEAR=135, OVER_NEAR=143, PORTAL_MIN_SCORE=10;
     var FLOOR = -25, SHELF = -10, OLD_CEILING = 47;
     // Raise the sealed ceiling relative to the floor, preserving the depth of its hanging rock.
     var CEILING = FLOOR + (OLD_CEILING - FLOOR) * 1.5, ROOF = CEILING - 18;
     var cache = Object.create(null), resource = null, chunks = 0, draws = 0, last = null;
+    var submitted = 0, batches = 0, uploadedVertices = 0;
     var anchors = new Map(), observed = new Set(), profile = [];
     var courseVP = new Float32Array(16), courseCameraRank = 0;
     var WASTES=0, CRIMSON=1, WARPED=2, BASALT=3, SOUL=4;
@@ -128,7 +129,10 @@
         ' } else if(mat<31.5){',
         '   c=mix(vec3(.18,.42,.082),vec3(.40,.65,.12),patch);',
         ' } else if(mat<32.5){',
-        '   c=mix(vec3(.53,.21,.12),vec3(.79,.41,.22),step(1.2,mod(floor(p.y),5.)))+grain*.055;',
+        // Terrace tops often land exactly on an integer band boundary. Inverse
+        // rotation and varying interpolation can put neighboring pixels on
+        // opposite sides of it, making a single face flicker like z-fighting.
+        '   c=mix(vec3(.53,.21,.12),vec3(.79,.41,.22),step(1.2,mod(floor(p.y+.01),5.)))+grain*.055;',
         ' } else {',
         '   c=vec3(.78,.37,.16)+vec3(.13,.096,.057)*grain;',
         ' }',
@@ -240,7 +244,18 @@
             if(rand()>.57) prism(a,xx+w-.1,y+crag-3,zz+1.4,1,2.3,1.9,QUARTZ);
         }
     }
-    function overworldDecor(a,kind,bx,top,bz,j,rand) {
+    function mesa(a,x,y,z,h) {
+        // Emit a single exterior shell. The cap replaces the center of the
+        // terracotta top instead of placing another face directly on it.
+        for(var f=0;f<6;f++) if(f!==2&&f!==3) prism(a,x,y,z,10,h,6.8,TERRACOTTA,0,0,f);
+        var t=y+h;
+        prism(a,x,t,z,2,0,6.8,TERRACOTTA,0,0,3);
+        prism(a,x+8,t,z,2,0,6.8,TERRACOTTA,0,0,3);
+        prism(a,x+2,t,z,6,0,1.2,TERRACOTTA,0,0,3);
+        prism(a,x+2,t,z+5.2,6,0,1.6,TERRACOTTA,0,0,3);
+        for(var g=0;g<6;g++) if(g!==2) prism(a,x+2,t,z+1.2,6,2.4,4,RED_SAND,0,0,g);
+    }
+    function overworldDecor(a,kind,bx,top,bz,j,rand,rowStart) {
         if(kind===DESERT) {
             if(j>0&&rand()<.42) {
                 prism(a,bx-4,top,bz-1,11,3.2,6,SANDSTONE);
@@ -254,8 +269,9 @@
         } else if(kind===BADLANDS) {
             if(rand()<.76) {
                 var mh=(j===0?2:5)+Math.floor(rand()*4)*2;
-                prism(a,bx-3,top,bz-1,10,mh,6.8,TERRACOTTA);
-                prism(a,bx-1,top+mh,bz+.2,6,2.4,4,RED_SAND);
+                // A base must end inside its own row; neighboring mesas can
+                // otherwise overlap at exactly the same quantized elevation.
+                mesa(a,bx-3,top,Math.min(bz,rowStart+4)-1,mh);
             }
         } else if(kind===TAIGA && rand()<.75) {
             var ph=6+Math.floor(rand()*5);
@@ -266,6 +282,7 @@
             }
             prism(a,bx-.65,top+ph+2.7,bz-.65,2.5,.38,2.5,SNOW);
         } else if(rand()<(kind===PLAINS?.23:.84)) {
+            if(kind===TAIGA) {rand();return;} // No broadleaf fallback; keep the near stream stable.
             var jungle=kind===JUNGLE,ht=(jungle?10:4.8)+Math.floor(rand()*(jungle?8:5)), leaf=jungle?JUNGLE_LEAF:LEAVES;
             prism(a,bx,top,bz,jungle?2:1.6,ht,1.6,LOG);
             prism(a,bx-2.2,top+ht-2.6,bz-2.2,jungle?8:6,3.3,6,leaf);
@@ -275,38 +292,41 @@
             for(var f=0;f<4;f++) prism(a,bx+f*.88,top,bz+(f%2)*1.25,.63,.65+rand()*.6,.63,FLOWER);
         }
     }
-    function wings(a,k,path,over) {
-        // Open-faced floor and roof tiles continue out to the skyline range.
-        // Follow the detailed strip's row endpoints so there are no gaps.
-        var z=k*STEP, rows=STEP/ROW, rowLen=ROW;
-        var inner=over?OVER_NEAR:NETHER_NEAR;
-        for(var row=0;row<rows;row++) {
-            var dz=z+row*rowLen, start=path[row], end=path[row+1];
-            var cx=start[0], y=start[1], dx=end[0]-cx, dy=end[1]-y;
-            for(var side=-1;side<=1;side+=2) for(var off=inner;off<HALF;off+=WING_CELL) {
-                var w=Math.min(WING_CELL,HALF-off), x=cx+(side<0?-off-w:off), mid=x+w/2, zm=dz+rowLen/2;
-                var zone=over?overBiome(zm,mid):biome(zm,mid), floor=y+(over?-23:FLOOR), color=over?overGround(zone):zone;
-                prism(a,x,floor,dz,w,0,rowLen,color,dx,dy,3);
-                if(!over) prism(a,x,y+CEILING,dz,w,0,rowLen,zone,dx,dy,2);
+    function wings(k,path,over) {
+        // Use the same footprint per placement as the near strip. The single
+        // tile-center biome now owns both the visible terrain and its props.
+        var z=k*STEP, rows=STEP/ROW, cell=over?26:24, inner=over?OVER_NEAR:NETHER_NEAR;
+        var width=cell*WING_GROUP_CELLS, parts=[];
+        var xMin=Infinity,xMax=-Infinity,yMin=Infinity,yMax=-Infinity;
+        path.forEach(function(p){xMin=Math.min(xMin,p[0]);xMax=Math.max(xMax,p[0]);yMin=Math.min(yMin,p[1]);yMax=Math.max(yMax,p[1]);});
+        for(var side=-1;side<=1;side+=2) for(var lo=inner;lo<HALF;lo+=width) {
+            var a=[],hi=Math.min(lo+width,HALF);
+            for(var row=0;row<rows;row++) {
+                var dz=z+row*ROW,start=path[row],end=path[row+1];
+                var cx=start[0], y=start[1], dx=end[0]-cx, dy=end[1]-y;
+                for(var off=lo;off<hi;off+=cell) {
+                    var w=Math.min(cell,hi-off), x=cx+(side<0?-off-w:off), mid=x+w/2+dx/2, zm=dz+ROW/2;
+                    var kind=over?overBiome(zm,mid):biome(zm,mid), floor=y+(over?-23:FLOOR);
+                    var lake=over&&(kind===PLAINS||kind===TAIGA)&&noise((x+w/2)/44,dz/49,59119)>.67;
+                    var paint=over?(lake?(kind===TAIGA?ICE:WATER):overGround(kind)):kind;
+                    prism(a,x,floor,dz,w,0,ROW,paint,dx,dy,3);
+                    if(!over) prism(a,x,y+CEILING,dz,w,0,ROW,kind,dx,dy,2);
+                    // The truncated perimeter cell still draws its terrain.
+                    if(lake||w<16) continue;
+                    var seed=scramble(Math.imul(k*rows+row,73428767)^Math.imul(off*side,912931)^(over?45291:28987));
+                    var rand=function(){seed=(Math.imul(seed,1664525)+1013904223)>>>0;return seed/4294967296;};
+                    if(!over&&rand()<.32) continue;
+                    var zPos=dz+2.25+rand()*1.65, t=(zPos-dz)/ROW;
+                    var xPos=x+dx*t+5+rand()*(w-17), base=floor+dy*t;
+                    if(over) overworldDecor(a,kind,xPos,base,zPos,2,rand,dz);
+                    else netherDecor(a,kind,xPos,base,zPos,4+rand()*4,rand);
+                }
             }
-            // Wing ground stays wide and flat. Scatter the same prop meshes used
-            // beside the road, instead of single silhouette blocks. A separate,
-            // world-cell seed keeps the existing near layout and prevents popping.
-            if(row%3!==1) continue;
-            for(var dir=-1;dir<=1;dir+=2) for(var d=inner;d<HALF;d+=WING_CELL/2) {
-                var span=Math.min(WING_CELL/2,HALF-d);
-                // The fixed last strip can be too narrow for a prop at the map edge.
-                if(span<16) continue;
-                var seed=scramble(Math.imul(k*rows+row,73428767)^Math.imul(d*dir,912931)^(over?45291:28987));
-                var rand=function(){seed=(Math.imul(seed,1664525)+1013904223)>>>0;return seed/4294967296;};
-                var zPos=dz+2+rand()*6, t=(zPos-dz)/rowLen;
-                var xPos=cx+dx*t+dir*(d+8+rand()*(span-16));
-                var base=y+dy*t+(over?-23:FLOOR);
-                var propBiome=over?overBiome(zPos,xPos):biome(zPos,xPos);
-                if(over) overworldDecor(a,propBiome,xPos,base,zPos,2,rand);
-                else if(rand()>=.32) netherDecor(a,propBiome,xPos,base,zPos,4+rand()*4,rand);
-            }
+            // A conservative terrain-space box, including prop overhang and height.
+            parts.push({data:new Float32Array(a), bounds:[xMin+(side<0?-hi:lo)-2,yMin+FLOOR-2,z-2,
+                xMax+(side<0?-lo:hi)+2,yMax+CEILING+2,z+STEP+2]});
         }
+        return parts;
     }
     function build(k,path) {
         var a=[], z=k*STEP, seed=scramble(k+28987);
@@ -441,7 +461,7 @@
                 var top=y+hill, ground=overGround(kind);
                 prism(a,x,y-2,dz,width,hill+2,ROW,ground,dx,dy);
                 var bx=x+5+rand()*14,bz=dz+2+rand()*4;
-                overworldDecor(a,kind,bx,top,bz,j,rand);
+                overworldDecor(a,kind,bx,top,bz,j,rand,dz);
             }
             if(row===2) {
                 var cy=y+62+rand()*16,xx=cx+(rand()<.5?-1:1)*(76+rand()*95)-14.5;
@@ -451,7 +471,13 @@
         }
         return new Float32Array(a);
     }
-    function reset(){ anchors.clear();observed.clear();profile=[];courseCameraRank=0;cache=Object.create(null);last=null;portals=[];candidates=[];tunnels=[];nextPortalAt=80;previousBall=null;portalSide=1;if(resource) resource.key=''; }
+    function releaseSections(keep) {
+        Object.keys(cache).forEach(function(key) {
+            if(keep[key]) return;
+            cache[key].forEach(function(part){if(part.buf&&resource) resource.g.deleteBuffer(part.buf);});
+        });
+    }
+    function reset(){ anchors.clear();observed.clear();profile=[];courseCameraRank=0;releaseSections({});cache=Object.create(null);last=null;portals=[];candidates=[];tunnels=[];nextPortalAt=80;previousBall=null;portalSide=1; }
     function shader(g, gl, type, src) {
         var sh=g.createShader(type); g.shaderSource(sh,src); g.compileShader(sh);
         if(!g.getShaderParameter(sh,gl.COMPILE_STATUS)){var err=g.getShaderInfoLog(sh);g.deleteShader(sh);throw Error(err);}
@@ -463,41 +489,88 @@
         g.attachShader(prog,vs);g.attachShader(prog,fs);g.bindAttribLocation(prog,0,'aPos');g.bindAttribLocation(prog,1,'aFace');g.linkProgram(prog);
         g.deleteShader(vs);g.deleteShader(fs);
         if(!g.getProgramParameter(prog,gl.LINK_STATUS)) throw Error(g.getProgramInfoLog(prog));
-        var indexed=h.isGL2 || !!g.getExtension('OES_element_index_uint');
-        var r={gl:gl,prog:prog,vp:g.getUniformLocation(prog,'uVP'),time:g.getUniformLocation(prog,'uTime'),
-            buf:g.createBuffer(),index:indexed?g.createBuffer():null,indexQuads:0,key:''};
+        var r={gl:gl,g:g,prog:prog,vp:g.getUniformLocation(prog,'uVP'),time:g.getUniformLocation(prog,'uTime'),
+            index:g.createBuffer(),indexQuads:0};
         r.vao=h.vaoMode==='gl2'?g.createVertexArray():h.vaoMode==='oes'?h.vaoExt.createVertexArrayOES():null;
-        gl.canvas.addEventListener('webglcontextlost',function(){resource=null;},{once:true});
+        gl.canvas.addEventListener('webglcontextlost',function(){resource=null;cache=Object.create(null);},{once:true});
         return r;
     }
-    function upload(g,gl,r,arrays,total) {
-        var quads=total/24, offset=0;
-        if(r.index) {
-            var batch=new Float32Array(total);
-            arrays.forEach(function(data){batch.set(data,offset);offset+=data.length;});
-            g.bufferData(gl.ARRAY_BUFFER,batch,gl.STATIC_DRAW);
-            // Every face has the same two triangles. Reuse this index buffer as chunks roll by.
-            if(quads>r.indexQuads) {
-                var capacity=Math.ceil(quads/4096)*4096, indices=new Uint32Array(capacity*6);
-                for(var i=0;i<capacity;i++) for(var j=0;j<6;j++) indices[i*6+j]=i*4+order[j];
-                g.bufferData(gl.ELEMENT_ARRAY_BUFFER,indices,gl.STATIC_DRAW);
-                r.indexQuads=capacity;
-            }
-        } else {
-            // Older WebGL 1 contexts without 32-bit element indices still get the full mesh.
-            var triangles=new Float32Array(quads*36);
-            arrays.forEach(function(data){
-                for(var i=0;i<data.length;i+=24) for(var j=0;j<6;j++) {
-                    var start=i+order[j]*6;
-                    for(var a=0;a<6;a++) triangles[offset++]=data[start+a];
-                }
-            });
-            g.bufferData(gl.ARRAY_BUFFER,triangles,gl.STATIC_DRAW);
+    function growIndices(g,gl,r,quads) {
+        if(quads<=r.indexQuads) return;
+        // Each strip is small enough for the same 16-bit indices on WebGL 1/2.
+        var capacity=Math.ceil(quads/512)*512, indices=new Uint16Array(capacity*6);
+        for(var i=0;i<capacity;i++) for(var j=0;j<6;j++) indices[i*6+j]=i*4+order[j];
+        g.bufferData(gl.ELEMENT_ARRAY_BUFFER,indices,gl.STATIC_DRAW);
+        r.indexQuads=capacity;
+    }
+    function frustum(vp) {
+        // Extract world clip planes, then rotate their normals into the terrain
+        // frame. These are the same six clip planes the GPU will use.
+        var planes=[];
+        for(var i=0;i<3;i++) for(var sign=-1;sign<=1;sign+=2) {
+            var y=vp[7]+sign*vp[4+i],z=vp[11]+sign*vp[8+i];
+            planes.push([vp[3]+sign*vp[i],(y+z)*R,(z-y)*R,vp[15]+sign*vp[12+i]]);
         }
-        r.count=quads*6;
+        return planes;
+    }
+    function visible(bounds,planes) {
+        if(!bounds) return true;
+        for(var i=0;i<planes.length;i++) {
+            var p=planes[i];
+            if(p[0]*bounds[p[0]<0?0:3]+p[1]*bounds[p[1]<0?1:4]+p[2]*bounds[p[2]<0?2:5]+p[3] < 0) return false;
+        }
+        return true;
+    }
+    function packSections(parts) {
+        var sections=[], section=null;
+        for(var i=0;i<parts.length;i++) {
+            var p=parts[i];p.quads=p.data.length/24;
+            if(!section||section.quads+p.quads>16384) {
+                section={parts:[],quads:0};sections.push(section);
+            }
+            section.parts.push(p);section.quads+=p.quads;
+        }
+        return sections;
+    }
+    function drawScenery(g,gl,r,sections,vp) {
+        var planes=frustum(vp);
+        var ranges=[];
+        for(var i=0;i<sections.length;i++) {
+            var section=sections[i], parts=section.parts, first=0,end=0;
+            ranges.length=0;
+            for(var j=0;j<parts.length;j++) {
+                var p=parts[j];
+                if(visible(p.bounds,planes)) end+=p.quads;
+                else {
+                    if(first!==end) ranges.push(first,end);
+                    first=end+=p.quads;
+                }
+            }
+            if(first!==end) ranges.push(first,end);
+            if(!ranges.length) continue;
+            if(!section.buf) {
+                var data=new Float32Array(section.quads*24),offset=0;
+                for(var k=0;k<parts.length;k++) {
+                    var a=parts[k].data;data.set(a,offset);offset+=a.length;parts[k].data=null;
+                }
+                section.buf=g.createBuffer();g.bindBuffer(gl.ARRAY_BUFFER,section.buf);
+                g.bufferData(gl.ARRAY_BUFFER,data,gl.STATIC_DRAW);
+                uploadedVertices+=section.quads*6;
+                // This buffer stays resident as the camera moves. Rebuild only
+                // the chunks whose course profile actually changed.
+            } else g.bindBuffer(gl.ARRAY_BUFFER,section.buf);
+            g.vertexAttribPointer(0,3,gl.FLOAT,false,24,0);
+            g.vertexAttribPointer(1,3,gl.FLOAT,false,24,12);
+            growIndices(g,gl,r,section.quads);
+            for(var f=0;f<ranges.length;f+=2) {
+                var count=(ranges[f+1]-ranges[f])*6;
+                g.drawElements(gl.TRIANGLES,count,gl.UNSIGNED_SHORT,ranges[f]*12);
+                submitted+=count;batches++;
+            }
+        }
     }
     function onScene(h) {
-        chunks=0;
+        chunks=0;submitted=0;batches=0;uploadedVertices=0;
         var over=window.SlopeMod&&SlopeMod.overworldScene();
         if(!over && !(window.SlopeMod && SlopeMod.netherScene())) {if(anchors.size||last!==null) reset();return;}
         var ball=SlopeMod.ballPosition() || (window.SlopeCoins && SlopeCoins.ballPos()) || [5,10.5,-4];
@@ -505,40 +578,36 @@
         courseCameraRank=0;
         if(!vp) return;
         var gl=h.gl,g=h.g,r=resource;
-        if(!r || r.gl!==gl) r=resource=init(h);
-        var along=(ball[2]-ball[1])*R, k=Math.floor(along/STEP), arrays=[], total=0, fresh=Object.create(null), keys=[];
+        if(!r || r.gl!==gl) {releaseSections({});cache=Object.create(null);r=resource=init(h);}
+        var along=(ball[2]-ball[1])*R, k=Math.floor(along/STEP), parts=[], fresh=Object.create(null);
         if(!over && !SlopeMod.netherFlight()) growPortals(along,SlopeMod.score());
         for(var p=k-BACK;p<=k+AHEAD;p++) {
             var path=[];
             for(var row=0;row<=STEP;row+=ROW) path.push(at(p*STEP+row));
             var here=over?[]:portals.filter(function(v){return Math.floor(v[0]/STEP)===p;});
-            var id=(over?'O:':'N:')+p+':'+path.join(':')+'|'+here.join(';'), data=cache[id];
-            if(!data) {
-                var ga=[];wings(ga,p,path,over);
-                here.forEach(function(v){portalModel(ga,v);});
+            var id=(over?'O:':'N:')+p+':'+path.join(':')+'|'+here.join(';'), entry=cache[id];
+            if(!entry) {
+                var portalsHere=[];here.forEach(function(v){portalModel(portalsHere,v);});
                 var detailed=over?buildOverworld(p,path):build(p,path);
-                data=new Float32Array(detailed.length+ga.length);
-                data.set(detailed);
-                data.set(ga,detailed.length);
+                entry=[{data:detailed}];
+                if(portalsHere.length) entry.push({data:new Float32Array(portalsHere)});
+                entry=packSections(entry.concat(wings(p,path,over)));
             }
-            fresh[id]=data;keys.push(id);arrays.push(data);total+=data.length;
+            fresh[id]=entry;
+            for(var i=0;i<entry.length;i++) parts.push(entry[i]);
         }
-        cache=fresh;
-        var key=keys.join('|'), dm=g.getParameter(gl.DEPTH_WRITEMASK),df=g.getParameter(gl.DEPTH_FUNC);
+        releaseSections(fresh);cache=fresh;
+        var dm=g.getParameter(gl.DEPTH_WRITEMASK),df=g.getParameter(gl.DEPTH_FUNC);
         var old1=null;
         if(!r.vao) old1=[g.getVertexAttrib(1,gl.VERTEX_ATTRIB_ARRAY_BUFFER_BINDING),g.getVertexAttrib(1,gl.VERTEX_ATTRIB_ARRAY_SIZE),g.getVertexAttrib(1,gl.VERTEX_ATTRIB_ARRAY_TYPE),g.getVertexAttrib(1,gl.VERTEX_ATTRIB_ARRAY_NORMALIZED),g.getVertexAttrib(1,gl.VERTEX_ATTRIB_ARRAY_STRIDE),g.getVertexAttribOffset(1,gl.VERTEX_ATTRIB_ARRAY_POINTER)];
         try {
             if(r.vao){if(h.vaoMode==='gl2')g.bindVertexArray(r.vao);else h.vaoExt.bindVertexArrayOES(r.vao);}
-            g.bindBuffer(gl.ARRAY_BUFFER,r.buf);
-            if(r.index) g.bindBuffer(gl.ELEMENT_ARRAY_BUFFER,r.index);
-            if(r.key!==key){upload(g,gl,r,arrays,total);r.key=key;}
+            g.bindBuffer(gl.ELEMENT_ARRAY_BUFFER,r.index);
             g.useProgram(r.prog);g.uniformMatrix4fv(r.vp,false,vp);g.uniform1f(r.time,performance.now()/1000);
-            g.enableVertexAttribArray(0);g.vertexAttribPointer(0,3,gl.FLOAT,false,24,0);
-            g.enableVertexAttribArray(1);g.vertexAttribPointer(1,3,gl.FLOAT,false,24,12);
+            g.enableVertexAttribArray(0);g.enableVertexAttribArray(1);
             g.enable(gl.DEPTH_TEST);g.depthFunc(gl.LEQUAL);g.depthMask(true);g.disable(gl.CULL_FACE);g.disable(gl.BLEND);g.disable(gl.SCISSOR_TEST);g.disable(gl.STENCIL_TEST);g.colorMask(true,true,true,true);
-            if(r.index) g.drawElements(gl.TRIANGLES,r.count,gl.UNSIGNED_INT,0);
-            else g.drawArrays(gl.TRIANGLES,0,r.count);
-            chunks=arrays.length; draws++; last=along;
+            drawScenery(g,gl,r,parts,vp);
+            chunks=k+AHEAD-(k-BACK)+1; draws++; last=along;
         } finally {
             g.depthFunc(df);g.depthMask(dm);
             if(old1 && old1[0]){g.bindBuffer(gl.ARRAY_BUFFER,old1[0]);g.vertexAttribPointer(1,old1[1],old1[2],old1[3],old1[4],old1[5]);}
@@ -549,7 +618,7 @@
         portals:function(){return portals.map(function(p){return p.slice();});}, trackDepth:function(p){
         return anchors.size ? (p[1]+p[2])*R-at((p[2]-p[1])*R)[1] : null;
     }, stats:function(){
-        return {chunks:chunks,draws:draws,anchors:anchors.size,width:HALF*2,horizon:HORIZON,vertices:resource&&resource.count||0,
+        return {chunks:chunks,draws:draws,anchors:anchors.size,width:HALF*2,horizon:HORIZON,vertices:submitted,uploadedVertices:uploadedVertices,batches:batches,
             along:last, center:last===null?null:at(last),floor:last===null?null:at(last)[1]+FLOOR,
             ceiling:last===null?null:at(last)[1]+CEILING,
             biomes:last===null?[]:[-70,0,70].map(function(x){x+=at(last)[0];return SlopeMod.overworldScene()?overNames[overBiome(last,x)]:names[biome(last,x)];})};
