@@ -209,6 +209,72 @@
     function biome(z,x) { return regions(z,x,28987,5); }
     function overBiome(z,x) { return regions(z,x,45291,6); }
     function overGround(kind) { return kind===DESERT?SAND:kind===TAIGA?SNOW:kind===BADLANDS?RED_SAND:GRASS; }
+    function netherDecor(a,kind,xx,y,zz,w,rand) {
+        if(kind===CRIMSON||kind===WARPED) {
+            var trunk=9+Math.floor(rand()*11), cap=kind===CRIMSON?CRIMSON_CAP:WARPED_CAP;
+            prism(a,xx,y,zz,2.2,trunk,2.3,kind===CRIMSON?STEM:WARPED_STEM);
+            prism(a,xx-3,y+trunk-3,zz-2,8,4.6,6.7,cap);
+            prism(a,xx-1.6,y+trunk+1.6,zz-1,5,1.8,4.9,cap);
+            if(rand()>.62) prism(a,xx+2,y+trunk-4.25,zz+.45,1.4,1.5,1.6,GLOW);
+            if(rand()>.45) prism(a,xx-5,y,zz+1,1.7,2,2.3,cap);
+        } else if(kind===BASALT) {
+            for(var col=0;col<4;col++) {
+                var tall=9+Math.floor(rand()*11)*2;
+                prism(a,xx+col*2.3,y,zz+(col%2)*2,2.25,tall,3.8,BASALT_COLUMN);
+            }
+        } else if(kind===SOUL) {
+            if(rand()>.49) {
+                prism(a,xx-1,y,zz,9,1.1,1.45,BONE);
+                for(var rib=0;rib<3;rib++) {
+                    var rx=xx+rib*3;
+                    prism(a,rx,y,zz+1.45,1.2,3.4,1.2,BONE);
+                    prism(a,rx,y+3.4,zz+.65,1.2,1.5,1.3,BONE);
+                }
+            }
+            prism(a,xx+6,y,zz+3,1.45,2.1,1.22,SOUL_FIRE);
+            prism(a,xx+6.3,y+2.1,zz+3.16,.72,.75,.85,SOUL_FIRE);
+        } else {
+            var crag=4+Math.floor(rand()*9)*2;
+            prism(a,xx,y,zz,w,crag,4.8,WASTES);
+            prism(a,xx+1,y+crag,zz+1,w-2,3.3,3,WASTES);
+            if(rand()>.57) prism(a,xx+w-.1,y+crag-3,zz+1.4,1,2.3,1.9,QUARTZ);
+        }
+    }
+    function overworldDecor(a,kind,bx,top,bz,j,rand) {
+        if(kind===DESERT) {
+            if(j>0&&rand()<.42) {
+                prism(a,bx-4,top,bz-1,11,3.2,6,SANDSTONE);
+                prism(a,bx-2,top+3.2,bz,7,2.1,4,SAND);
+            } else if(rand()<.57) {
+                var ch=2.8+rand()*2.7;
+                prism(a,bx,top,bz,1.35,ch,1.35,CACTUS);
+                prism(a,bx-1.45,top+ch*.53,bz+.17,1.5,.74,1,CACTUS);
+                prism(a,bx-1.45,top+ch*.53,bz+.17,.86,1.6,1,CACTUS);
+            }
+        } else if(kind===BADLANDS) {
+            if(rand()<.76) {
+                var mh=(j===0?2:5)+Math.floor(rand()*4)*2;
+                prism(a,bx-3,top,bz-1,10,mh,6.8,TERRACOTTA);
+                prism(a,bx-1,top+mh,bz+.2,6,2.4,4,RED_SAND);
+            }
+        } else if(kind===TAIGA && rand()<.75) {
+            var ph=6+Math.floor(rand()*5);
+            prism(a,bx,top,bz,1.2,ph,1.2,LOG);
+            for(var tier=0;tier<3;tier++) {
+                var pw=5.6-tier*1.35;
+                prism(a,bx+.6-pw/2,top+ph-3+tier*1.9,bz+.6-pw/2,pw,1.9,pw,SPRUCE);
+            }
+            prism(a,bx-.65,top+ph+2.7,bz-.65,2.5,.38,2.5,SNOW);
+        } else if(rand()<(kind===PLAINS?.23:.84)) {
+            var jungle=kind===JUNGLE,ht=(jungle?10:4.8)+Math.floor(rand()*(jungle?8:5)), leaf=jungle?JUNGLE_LEAF:LEAVES;
+            prism(a,bx,top,bz,jungle?2:1.6,ht,1.6,LOG);
+            prism(a,bx-2.2,top+ht-2.6,bz-2.2,jungle?8:6,3.3,6,leaf);
+            prism(a,bx-1.2,top+ht+.7,bz-1.2,4.1,1.6,4.1,leaf);
+            if(jungle) prism(a,bx+3.4,top+ht-5.2,bz+.7,.8,4.5,.8,JUNGLE_LEAF);
+        } else if(kind===PLAINS||kind===FOREST) {
+            for(var f=0;f<4;f++) prism(a,bx+f*.88,top,bz+(f%2)*1.25,.63,.65+rand()*.6,.63,FLOWER);
+        }
+    }
     function wings(a,k,path,over) {
         // Open-faced floor and roof tiles continue out to the skyline range.
         // Follow the detailed strip's row endpoints so there are no gaps.
@@ -222,14 +288,23 @@
                 var zone=over?overBiome(zm,mid):biome(zm,mid), floor=y+(over?-23:FLOOR), color=over?overGround(zone):zone;
                 prism(a,x,floor,dz,w,0,rowLen,color,dx,dy,3);
                 if(!over) prism(a,x,y+CEILING,dz,w,0,rowLen,zone,dx,dy,2);
-                if(row!==0 || (off===inner && !over)) continue;
-                var n=noise(mid/29,zm/33,over?6509:9923);
-                if(n>.57) {
-                    var tall=over?8+n*23:6+n*34, wide=10+n*17;
-                    var kind=over?(zone===FOREST?LEAVES:zone===JUNGLE?JUNGLE_LEAF:zone===TAIGA?SPRUCE:zone===BADLANDS?TERRACOTTA:color):
-                        zone===CRIMSON?CRIMSON_CAP:zone===WARPED?WARPED_CAP:zone===BASALT?BASALT_COLUMN:zone;
-                    prism(a,mid-wide/2,floor+dy*.25,dz+12,wide,tall,18,kind);
-                }
+            }
+            // Wing ground stays wide and flat. Scatter the same prop meshes used
+            // beside the road, instead of single silhouette blocks. A separate,
+            // world-cell seed keeps the existing near layout and prevents popping.
+            if(row%3!==1) continue;
+            for(var dir=-1;dir<=1;dir+=2) for(var d=inner;d<HALF;d+=WING_CELL/2) {
+                var span=Math.min(WING_CELL/2,HALF-d);
+                // The fixed last strip can be too narrow for a prop at the map edge.
+                if(span<16) continue;
+                var seed=scramble(Math.imul(k*rows+row,73428767)^Math.imul(d*dir,912931)^(over?45291:28987));
+                var rand=function(){seed=(Math.imul(seed,1664525)+1013904223)>>>0;return seed/4294967296;};
+                var zPos=dz+2+rand()*6, t=(zPos-dz)/rowLen;
+                var xPos=cx+dx*t+dir*(d+8+rand()*(span-16));
+                var base=y+dy*t+(over?-23:FLOOR);
+                var propBiome=over?overBiome(zPos,xPos):biome(zPos,xPos);
+                if(over) overworldDecor(a,propBiome,xPos,base,zPos,2,rand);
+                else if(rand()>=.32) netherDecor(a,propBiome,xPos,base,zPos,4+rand()*4,rand);
             }
         }
     }
@@ -257,35 +332,7 @@
                     }
                     if((j===0&&lake)||rand()<.32) continue;
                     var xx=x+3+rand()*9, zz=dz+rand()*3, w=4+rand()*4;
-                    if(kind===CRIMSON||kind===WARPED) {
-                        var trunk=9+Math.floor(rand()*11), cap=kind===CRIMSON?CRIMSON_CAP:WARPED_CAP;
-                        prism(a,xx,y,zz,2.2,trunk,2.3,kind===CRIMSON?STEM:WARPED_STEM);
-                        prism(a,xx-3,y+trunk-3,zz-2,8,4.6,6.7,cap);
-                        prism(a,xx-1.6,y+trunk+1.6,zz-1,5,1.8,4.9,cap);
-                        if(rand()>.62) prism(a,xx+2,y+trunk-4.25,zz+.45,1.4,1.5,1.6,GLOW);
-                        if(rand()>.45) prism(a,xx-5,y,zz+1,1.7,2,2.3,cap);
-                    } else if(kind===BASALT) {
-                        for(var col=0;col<4;col++) {
-                            var tall=9+Math.floor(rand()*11)*2;
-                            prism(a,xx+col*2.3,y,zz+(col%2)*2,2.25,tall,3.8,BASALT_COLUMN);
-                        }
-                    } else if(kind===SOUL) {
-                        if(rand()>.49) {
-                            prism(a,xx-1,y,zz,9,1.1,1.45,BONE);
-                            for(var rib=0;rib<3;rib++) {
-                                var rx=xx+rib*3;
-                                prism(a,rx,y,zz+1.45,1.2,3.4,1.2,BONE);
-                                prism(a,rx,y+3.4,zz+.65,1.2,1.5,1.3,BONE);
-                            }
-                        }
-                        prism(a,xx+6,y,zz+3,1.45,2.1,1.22,SOUL_FIRE);
-                        prism(a,xx+6.3,y+2.1,zz+3.16,.72,.75,.85,SOUL_FIRE);
-                    } else {
-                        var crag=4+Math.floor(rand()*9)*2;
-                        prism(a,xx,y,zz,w,crag,4.8,WASTES);
-                        prism(a,xx+1,y+crag,zz+1,w-2,3.3,3,WASTES);
-                        if(rand()>.57) prism(a,xx+w-.1,y+crag-3,zz+1.4,1,2.3,1.9,QUARTZ);
-                    }
+                    netherDecor(a,kind,xx,y,zz,w,rand);
                 }
             }
             // Keep the raised sealed roof, without any walls joining it to the floor.
@@ -328,7 +375,7 @@
         }
     }
     function portalModel(a,p) {
-        var z=p[0], y=p[2], w=PORTAL_W, h=PORTAL_H, b=1.18, depth=1.46, x=-w/2;
+        var z=p[0], y=p[2], w=PORTAL_W, h=PORTAL_H, b=1.62, depth=1.56, cap=1.82, sill=1.16, x=-w/2;
         // A rock bench rises out of the scenery floor below and beside the road.
         // It carries the frame, but adds no collider or new surface to the course.
         var rock=biome(z,p[1]), bench=5.3;
@@ -342,10 +389,12 @@
             prism(frame,x-b-(i%2)*.16,y+dy,-depth/2,b+(i%2)*.16,h/5,depth,OBSIDIAN);
             prism(frame,x+w,y+dy,-depth/2,b+(i%3===0?.22:0),h/5,depth,OBSIDIAN);
         }
-        prism(frame,x-b,y+h,-depth/2,w+2*b,1.33,depth,OBSIDIAN);
-        prism(frame,x-b,y-.78,-depth/2,w+2*b,.79,depth,OBSIDIAN);
+        // Grow the obsidian outward from the same 6.4 by 9 opening. The
+        // sill's inside edge stays level with the opening and trigger.
+        prism(frame,x-b,y+h,-depth/2,w+2*b,cap,depth,OBSIDIAN);
+        prism(frame,x-b,y-sill,-depth/2,w+2*b,sill,depth,OBSIDIAN);
         prism(frame,x+w+.22,y+.01,.56,.57,.42,.62,RUBBLE);
-        prism(frame,x+w+.3,y+h+1.25,-.39,.43,.29,.7,OBSIDIAN);
+        prism(frame,x+w+.3,y+h+cap-.08,-.39,.43,.29,.7,OBSIDIAN);
         for(var k=0;k<frame.length;k+=6) {
             var u=(frame[k+1]+frame[k+2])*R, dz=(frame[k+2]-frame[k+1])*R;
             var xx=p[1]+p[3]*(frame[k]*PORTAL_COS-dz*PORTAL_SIN);
@@ -392,39 +441,7 @@
                 var top=y+hill, ground=overGround(kind);
                 prism(a,x,y-2,dz,width,hill+2,ROW,ground,dx,dy);
                 var bx=x+5+rand()*14,bz=dz+2+rand()*4;
-                if(kind===DESERT) {
-                    if(j>0&&rand()<.42) {
-                        prism(a,bx-4,top,bz-1,11,3.2,6,SANDSTONE);
-                        prism(a,bx-2,top+3.2,bz,7,2.1,4,SAND);
-                    } else if(rand()<.57) {
-                        var ch=2.8+rand()*2.7;
-                        prism(a,bx,top,bz,1.35,ch,1.35,CACTUS);
-                        prism(a,bx-1.45,top+ch*.53,bz+.17,1.5,.74,1,CACTUS);
-                        prism(a,bx-1.45,top+ch*.53,bz+.17,.86,1.6,1,CACTUS);
-                    }
-                } else if(kind===BADLANDS) {
-                    if(rand()<.76) {
-                        var mh=(j===0?2:5)+Math.floor(rand()*4)*2;
-                        prism(a,bx-3,top,bz-1,10,mh,6.8,TERRACOTTA);
-                        prism(a,bx-1,top+mh,bz+.2,6,2.4,4,RED_SAND);
-                    }
-                } else if(kind===TAIGA && rand()<.75) {
-                    var ph=6+Math.floor(rand()*5);
-                    prism(a,bx,top,bz,1.2,ph,1.2,LOG);
-                    for(var tier=0;tier<3;tier++) {
-                        var pw=5.6-tier*1.35;
-                        prism(a,bx+.6-pw/2,top+ph-3+tier*1.9,bz+.6-pw/2,pw,1.9,pw,SPRUCE);
-                    }
-                    prism(a,bx-.65,top+ph+2.7,bz-.65,2.5,.38,2.5,SNOW);
-                } else if(rand()<(kind===PLAINS?.23:.84)) {
-                    var jungle=kind===JUNGLE,ht=(jungle?10:4.8)+Math.floor(rand()*(jungle?8:5)), leaf=jungle?JUNGLE_LEAF:LEAVES;
-                    prism(a,bx,top,bz,jungle?2:1.6,ht,1.6,LOG);
-                    prism(a,bx-2.2,top+ht-2.6,bz-2.2,jungle?8:6,3.3,6,leaf);
-                    prism(a,bx-1.2,top+ht+.7,bz-1.2,4.1,1.6,4.1,leaf);
-                    if(jungle) prism(a,bx+3.4,top+ht-5.2,bz+.7,.8,4.5,.8,JUNGLE_LEAF);
-                } else if(kind===PLAINS||kind===FOREST) {
-                    for(var f=0;f<4;f++) prism(a,bx+f*.88,top,bz+(f%2)*1.25,.63,.65+rand()*.6,.63,FLOWER);
-                }
+                overworldDecor(a,kind,bx,top,bz,j,rand);
             }
             if(row===2) {
                 var cy=y+62+rand()*16,xx=cx+(rand()<.5?-1:1)*(76+rand()*95)-14.5;
