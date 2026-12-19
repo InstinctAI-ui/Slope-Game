@@ -1,9 +1,8 @@
 /* Decorative world-space voxels. Unity still owns the track and collisions. */
 (function () {
     'use strict';
-    var ROW = 10, STEP = 60, BACK = 2, DETAIL_AHEAD = 5, R = Math.SQRT1_2;
-    // Match the original city's ~2,000-unit Unity camera far plane. A coarse
-    // mesh outside the near strip keeps the bigger world within a small batch.
+    var ROW = 10, STEP = 60, BACK = 2, R = Math.SQRT1_2;
+    // Match the original city's ~2,000-unit Unity camera far plane.
     var HORIZON=2000, AHEAD=Math.ceil(HORIZON/STEP)+1, WING_CELL=120;
     var HALF=2040, NETHER_NEAR=135, OVER_NEAR=143, PORTAL_MIN_SCORE=10;
     var FLOOR = -25, SHELF = -10, OLD_CEILING = 47;
@@ -141,8 +140,8 @@
     function prism(a,x,y,z,w,h,d,kind,dx,dy,only) {
         dx=dx||0;dy=dy||0;
         var first=only===undefined?0:only, end=only===undefined?6:only+1;
-        for(var f=first;f<end;f++) for(var j=0;j<6;j++) {
-            var i=faces[f][order[j]], tail=i&4, up=y+(i&2?h:0)+(tail?dy:0), s=z+(tail?d:0);
+        for(var f=first;f<end;f++) for(var j=0;j<4;j++) {
+            var i=faces[f][j], tail=i&4, up=y+(i&2?h:0)+(tail?dy:0), s=z+(tail?d:0);
             // Rotate from track coordinates to world coordinates. All faces, including lava,
             // sit in the same 45-degree frame as the straight course without rotating gravity.
             a.push(x+(i&1?w:0)+(tail?dx:0),(up-s)*R,(up+s)*R,faces[f][4],kind,faces[f][5]);
@@ -210,12 +209,11 @@
     function biome(z,x) { return regions(z,x,28987,5); }
     function overBiome(z,x) { return regions(z,x,45291,6); }
     function overGround(kind) { return kind===DESERT?SAND:kind===TAIGA?SNOW:kind===BADLANDS?RED_SAND:GRASS; }
-    function wings(a,k,path,over,near) {
+    function wings(a,k,path,over) {
         // Open-faced floor and roof tiles continue out to the skyline range.
-        // Far sections use one cell row and simplified silhouettes; near wings
-        // follow the detailed strip's row endpoints so there are no gaps.
-        var z=k*STEP, rows=near?STEP/ROW:1, rowLen=STEP/rows;
-        var inner=near?(over?OVER_NEAR:NETHER_NEAR):0;
+        // Follow the detailed strip's row endpoints so there are no gaps.
+        var z=k*STEP, rows=STEP/ROW, rowLen=ROW;
+        var inner=over?OVER_NEAR:NETHER_NEAR;
         for(var row=0;row<rows;row++) {
             var dz=z+row*rowLen, start=path[row], end=path[row+1];
             var cx=start[0], y=start[1], dx=end[0]-cx, dy=end[1]-y;
@@ -224,7 +222,7 @@
                 var zone=over?overBiome(zm,mid):biome(zm,mid), floor=y+(over?-23:FLOOR), color=over?overGround(zone):zone;
                 prism(a,x,floor,dz,w,0,rowLen,color,dx,dy,3);
                 if(!over) prism(a,x,y+CEILING,dz,w,0,rowLen,zone,dx,dy,2);
-                if(row!==0 || (near && off===inner && !over)) continue;
+                if(row!==0 || (off===inner && !over)) continue;
                 var n=noise(mid/29,zm/33,over?6509:9923);
                 if(n>.57) {
                     var tall=over?8+n*23:6+n*34, wide=10+n*17;
@@ -448,10 +446,38 @@
         g.attachShader(prog,vs);g.attachShader(prog,fs);g.bindAttribLocation(prog,0,'aPos');g.bindAttribLocation(prog,1,'aFace');g.linkProgram(prog);
         g.deleteShader(vs);g.deleteShader(fs);
         if(!g.getProgramParameter(prog,gl.LINK_STATUS)) throw Error(g.getProgramInfoLog(prog));
-        var r={gl:gl,prog:prog,vp:g.getUniformLocation(prog,'uVP'),time:g.getUniformLocation(prog,'uTime'),buf:g.createBuffer(),key:''};
+        var indexed=h.isGL2 || !!g.getExtension('OES_element_index_uint');
+        var r={gl:gl,prog:prog,vp:g.getUniformLocation(prog,'uVP'),time:g.getUniformLocation(prog,'uTime'),
+            buf:g.createBuffer(),index:indexed?g.createBuffer():null,indexQuads:0,key:''};
         r.vao=h.vaoMode==='gl2'?g.createVertexArray():h.vaoMode==='oes'?h.vaoExt.createVertexArrayOES():null;
         gl.canvas.addEventListener('webglcontextlost',function(){resource=null;},{once:true});
         return r;
+    }
+    function upload(g,gl,r,arrays,total) {
+        var quads=total/24, offset=0;
+        if(r.index) {
+            var batch=new Float32Array(total);
+            arrays.forEach(function(data){batch.set(data,offset);offset+=data.length;});
+            g.bufferData(gl.ARRAY_BUFFER,batch,gl.STATIC_DRAW);
+            // Every face has the same two triangles. Reuse this index buffer as chunks roll by.
+            if(quads>r.indexQuads) {
+                var capacity=Math.ceil(quads/4096)*4096, indices=new Uint32Array(capacity*6);
+                for(var i=0;i<capacity;i++) for(var j=0;j<6;j++) indices[i*6+j]=i*4+order[j];
+                g.bufferData(gl.ELEMENT_ARRAY_BUFFER,indices,gl.STATIC_DRAW);
+                r.indexQuads=capacity;
+            }
+        } else {
+            // Older WebGL 1 contexts without 32-bit element indices still get the full mesh.
+            var triangles=new Float32Array(quads*36);
+            arrays.forEach(function(data){
+                for(var i=0;i<data.length;i+=24) for(var j=0;j<6;j++) {
+                    var start=i+order[j]*6;
+                    for(var a=0;a<6;a++) triangles[offset++]=data[start+a];
+                }
+            });
+            g.bufferData(gl.ARRAY_BUFFER,triangles,gl.STATIC_DRAW);
+        }
+        r.count=quads*6;
     }
     function onScene(h) {
         chunks=0;
@@ -466,17 +492,17 @@
         var along=(ball[2]-ball[1])*R, k=Math.floor(along/STEP), arrays=[], total=0, fresh=Object.create(null), keys=[];
         if(!over && !SlopeMod.netherFlight()) growPortals(along,SlopeMod.score());
         for(var p=k-BACK;p<=k+AHEAD;p++) {
-            var path=[], near=p<=k+DETAIL_AHEAD, stride=near?ROW:STEP;
-            for(var row=0;row<=STEP;row+=stride) path.push(at(p*STEP+row));
+            var path=[];
+            for(var row=0;row<=STEP;row+=ROW) path.push(at(p*STEP+row));
             var here=over?[]:portals.filter(function(v){return Math.floor(v[0]/STEP)===p;});
-            var id=(over?'O:':'N:')+p+':'+(near?'near:':'far:')+path.join(':')+'|'+here.join(';'), data=cache[id];
+            var id=(over?'O:':'N:')+p+':'+path.join(':')+'|'+here.join(';'), data=cache[id];
             if(!data) {
-                var ga=[];wings(ga,p,path,over,near);
+                var ga=[];wings(ga,p,path,over);
                 here.forEach(function(v){portalModel(ga,v);});
-                var detailed=near?(over?buildOverworld(p,path):build(p,path)):null;
-                data=new Float32Array((detailed?detailed.length:0)+ga.length);
-                if(detailed) data.set(detailed);
-                data.set(ga,detailed?detailed.length:0);
+                var detailed=over?buildOverworld(p,path):build(p,path);
+                data=new Float32Array(detailed.length+ga.length);
+                data.set(detailed);
+                data.set(ga,detailed.length);
             }
             fresh[id]=data;keys.push(id);arrays.push(data);total+=data.length;
         }
@@ -487,16 +513,15 @@
         try {
             if(r.vao){if(h.vaoMode==='gl2')g.bindVertexArray(r.vao);else h.vaoExt.bindVertexArrayOES(r.vao);}
             g.bindBuffer(gl.ARRAY_BUFFER,r.buf);
-            if(r.key!==key){
-                var batch=new Float32Array(total),offset=0;
-                arrays.forEach(function(data){batch.set(data,offset);offset+=data.length;});
-                g.bufferData(gl.ARRAY_BUFFER,batch,gl.STATIC_DRAW);r.key=key;r.count=total/6;
-            }
+            if(r.index) g.bindBuffer(gl.ELEMENT_ARRAY_BUFFER,r.index);
+            if(r.key!==key){upload(g,gl,r,arrays,total);r.key=key;}
             g.useProgram(r.prog);g.uniformMatrix4fv(r.vp,false,vp);g.uniform1f(r.time,performance.now()/1000);
             g.enableVertexAttribArray(0);g.vertexAttribPointer(0,3,gl.FLOAT,false,24,0);
             g.enableVertexAttribArray(1);g.vertexAttribPointer(1,3,gl.FLOAT,false,24,12);
             g.enable(gl.DEPTH_TEST);g.depthFunc(gl.LEQUAL);g.depthMask(true);g.disable(gl.CULL_FACE);g.disable(gl.BLEND);g.disable(gl.SCISSOR_TEST);g.disable(gl.STENCIL_TEST);g.colorMask(true,true,true,true);
-            g.drawArrays(gl.TRIANGLES,0,r.count); chunks=arrays.length; draws++; last=along;
+            if(r.index) g.drawElements(gl.TRIANGLES,r.count,gl.UNSIGNED_INT,0);
+            else g.drawArrays(gl.TRIANGLES,0,r.count);
+            chunks=arrays.length; draws++; last=along;
         } finally {
             g.depthFunc(df);g.depthMask(dm);
             if(old1 && old1[0]){g.bindBuffer(gl.ARRAY_BUFFER,old1[0]);g.vertexAttribPointer(1,old1[1],old1[2],old1[3],old1[4],old1[5]);}
