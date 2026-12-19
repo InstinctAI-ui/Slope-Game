@@ -151,7 +151,6 @@
         // ---- depth / camera helpers (lighting passes) ----
         "const vec3 SKY_UP = vec3(" + SKY_UP.join(", ") + ");",
         // white track: the colour of the background models, and how far (view distance) geometry fades into it
-        "const vec3 WHITE_BG = vec3(0.92);",
         "float whiteFar(float lz, float emis) { return smoothstep(0.8 * uCam.w, 0.98 * uCam.w, lz) * (1.0 - emis); }",   // only at the very edge of the view distance, so the concrete keeps its colour all the way ahead
         // white track: the green neon grid lines become unlit green joints in the concrete (no glow; the Grid lines slider sets their contrast)
         "float whiteLine(vec3 c, float emis) { return uTrack > 0.5 ? greenness(c) * emis * (1.0 - smoothstep(0.5, 1.0, uLine)) : 0.0; }",   // above the middle of the slider the neon glow comes back
@@ -288,14 +287,23 @@
         "  return clamp(1.0 - occ / 10.0 * 1.4, 0.0, 1.0);",
         "}",
         // the concrete: soft blotches, a fine grain and dark/light speckle fixed in world space, under AO and the light
-        "vec3 concreteAo(vec3 P, float lit, vec3 tint, float ao) {",   // ao = 1: no ambient occlusion (lighting Off)
+        // White concrete is matte. Mix sky fill and direct light in linear space; contact AO softens the fill
+        // without swallowing it, and the existing penumbra mask shadows only the direct term.
+        "const vec3 C_DAY_FILL = vec3(0.55, 0.58, 0.61), C_DAY_SUN = vec3(0.54, 0.49, 0.42);",
+        "const vec3 C_DUSK_FILL = vec3(0.40, 0.40, 0.47), C_DUSK_SUN = vec3(0.65, 0.41, 0.24);",
+        "const vec3 C_NIGHT_FILL = vec3(0.15, 0.19, 0.27), C_NIGHT_SUN = vec3(0.23, 0.27, 0.34);",
+        "const vec3 C_OFF_FILL = vec3(0.60, 0.61, 0.62), C_OFF_SUN = vec3(0.43, 0.40, 0.37);",
+        "vec3 concreteAo(vec3 P, vec3 N, float lit, vec3 ambient, vec3 direct, float ao) {",
         "  vec3 W = uCamPos + uRot * P; float near = 1.0 - smoothstep(12.0, 45.0, -P.z);",
         "  float blot = noise3(W * 0.18) * 0.6 + noise3(W * 0.55) * 0.4;",
         "  float grain = noise3(W * 4.0) - 0.5; float sp = noise3(W * 26.0 + 7.3);",   // speckle: the peaks and troughs of a fine noise, so the flecks are small and round
         "  float a = 0.80 + 0.12 * (blot - 0.5) + near * (0.07 * grain - 0.12 * smoothstep(0.80, 0.88, sp) + 0.05 * smoothstep(0.2, 0.12, sp));",
-        "  return vec3(a) * vec3(1.0, 0.985, 0.955) * tint * (0.52 * ao + 0.48 * lit * (0.6 + 0.4 * ao));",
+        "  float skyFacing = 0.5 + 0.5 * clamp(dot(uRot * N, SKY_UP), -1.0, 1.0);",
+        "  float fill = mix(0.66, 1.0, skyFacing) * mix(0.62, 1.0, ao);",
+        "  return a * vec3(1.0, 0.985, 0.955) * sqrt(max(ambient * fill + direct * lit, vec3(0.0)));",
         "}",
-        "vec3 concrete(vec2 uv, vec3 P, vec3 N, float lit, vec3 tint) { return concreteAo(P, lit, tint, rtMode() ? rtAoAt(uv) : ssao(uv, P, N)); }"
+        "vec3 concrete(vec2 uv, vec3 P, vec3 N, float lit, vec3 ambient, vec3 direct) { return concreteAo(P, N, lit, ambient, direct, rtMode() ? rtAoAt(uv) : ssao(uv, P, N)); }",
+        "vec3 concreteFar(vec3 ambient, vec3 direct) { return 0.8 * vec3(1.0, 0.985, 0.955) * sqrt(0.83 * ambient + 0.25 * direct); }"
     ].join("\n");
 
     var FRAG = {
@@ -528,11 +536,18 @@
         ].join("\n"),
 
         // Bloom threshold: keeps what is bright or saturated (the neon), written at half size.
+        // Night/Sunset lighting bloom must not mistake white diffuse concrete for an emissive surface.
+        // Only those two passes pass in the original scene and enable the white-track mask.
         bright: [
             "void main() {",
             "  vec3 c = texture2D(uTex, vUv).rgb;",
             "  float mx = max(c.r, max(c.g, c.b)); float mn = min(c.r, min(c.g, c.b));",
             "  float w = smoothstep(uP.x, uP.x + 0.3, max(lum(c), (mx - mn) * 0.9));",
+            "  if (uP.y > 0.5 && uTrack > 0.5 && uLight.w > 0.5 && !isSky(depthAt(vUv))) {",
+            "    vec3 src = texture2D(uTex2, vUv).rgb;",
+            "    float emis = smoothstep(0.12, 0.35, max(src.r, max(src.g, src.b)));",
+            "    w *= emis - whiteLine(src, emis);",
+            "  }",
             "  gl_FragColor = vec4(c * w, 1.0);",
             "}"
         ].join("\n"),
@@ -649,7 +664,7 @@
             "    vec3 amb = mix(horizon, zenith, 0.5 + 0.5 * upN) * 0.36 * (rtMode() ? rtAoAt(vUv) : 1.0);",
             "    vec3 direct = sunCol * 1.35 * ndl * sh;",
             "    vec3 surf = vec3(0.15, 0.15, 0.16) * (amb + direct);",   // matte dark albedo so the black track reads as black
-            "    if (uTrack > 0.5) surf = dullLine(concrete(vUv, P, N, ndl * sh, vec3(1.0, 0.98, 0.95)), c, gl);",   // white track: white concrete with AO, shadowed, tinted by the light
+            "    if (uTrack > 0.5) surf = dullLine(concrete(vUv, P, N, ndl * sh, C_DAY_FILL, C_DAY_SUN), c, gl);",   // white track: white concrete with AO, shadowed, tinted by the light
             "    vec3 Hv = normalize(L - normalize(P)); float fr = 0.25 + 0.75 * pow(1.0 - max(dot(-normalize(P), N), 0.0), 3.0);",
             "    vec3 spec = sunCol * (0.3 * pow(max(dot(N, Hv), 0.0), 40.0) * fr + 0.06 * pow(max(dot(N, Hv), 0.0), 8.0)) * sh * ndl;",   // tight highlight plus a faint sheen that is lit outside shadows so they stay readable
             "    if (uTrack > 0.5) spec = vec3(0.0);",   // white track: no glint, plain matte concrete
@@ -657,13 +672,13 @@
             "    float upF = floorness; floorness = max(floorness, 1.0 - smoothstep(35.0, 60.0, lz));",
             "    if (uTrack < 0.5 && floorness > 0.01 && emis < 0.9) { float fade; vec3 Nr = normalize(mix(N, SKY_UP * uRot, upF)); vec3 rc = reflectRay(P, Nr, fade); refl = rc * smoothstep(0.06, 0.3, lum(rc)) * fade;",
             "      float fres = 0.3 + 0.7 * pow(1.0 - max(dot(-normalize(P), N), 0.0), 3.0); refl *= fres * floorness * 0.22; }",
-            "    col = c * (1.0 + 0.15 * emis) + (surf + spec) * (1.0 - emis) + refl * (1.0 - emis);",
+            "    col = c * (1.0 + 0.15 * emis) * (1.0 - gl) + (surf + spec) * (1.0 - emis) + refl * (1.0 - emis);",
             "    bgBlack = smoothstep(10.0, 22.0, lz) * (1.0 - emis);",   // background buildings/towers: plain black, no lighting, spec, blue ambient or fog
             "  } else {",
             "    col = c + vec3(0.55) * mix(horizon, zenith, 0.5) * 0.5 * (1.0 - emis);",
             "  }",
             "  float fog = 1.0 - exp(-dist * 0.008); col = mix(col, hazeCol, fog * 0.75 * (1.0 - 0.6 * emis) * (1.0 - uTrack));",   // white track: no fog, the concrete keeps its colour all the way ahead
-            "  col = mix(col, mix(vec3(0.0), WHITE_BG, uTrack), uTrack > 0.5 ? whiteFar(dist, emis) : bgBlack);",   // white track: background models flat white, no sky or fog through them
+            "  col = mix(col, uTrack > 0.5 ? concreteFar(C_DAY_FILL, C_DAY_SUN) : vec3(0.0), uTrack > 0.5 ? whiteFar(dist, emis) : bgBlack);",   // white track: background models flat white, no sky or fog through them
             "  gl_FragColor = vec4(col, 0.0);",
             "}"
         ].join("\n"),
@@ -702,18 +717,18 @@
             "    vec3 amb = vec3(0.05, 0.065, 0.13) * (rtMode() ? rtAoAt(vUv) : 1.0);",
             "    vec3 direct = moonCol * 0.55 * ndl * sh;",
             "    vec3 surf = vec3(0.32, 0.33, 0.38) * (amb + direct);",
-            "    if (uTrack > 0.5) surf = dullLine(concrete(vUv, P, N, ndl * sh, vec3(0.55, 0.6, 0.78)), c, gl);",   // white track: white concrete with AO, shadowed, tinted by the light
+            "    if (uTrack > 0.5) surf = dullLine(concrete(vUv, P, N, ndl * sh, C_NIGHT_FILL, C_NIGHT_SUN), c, gl);",   // white track: white concrete with AO, shadowed, tinted by the light
             "    float floorness = smoothstep(0.35, 0.8, dot(uRot * N, SKY_UP));",
             "    vec3 refl = vec3(0.0);",
             "    float upF = floorness; floorness = max(floorness, 1.0 - smoothstep(35.0, 60.0, lz));",   // the course rolls, so reflect on nearby surfaces at any angle, not only ones facing world up
             "    if (uTrack < 0.5 && floorness > 0.01 && emis < 0.9) { float fade; vec3 Nr = normalize(mix(N, SKY_UP * uRot, upF)); vec3 rc = reflectRay(P, Nr, fade); refl = rc * smoothstep(0.06, 0.3, lum(rc)) * fade;",
             "      float fres = 0.3 + 0.7 * pow(1.0 - max(dot(-normalize(P), N), 0.0), 3.0); refl *= fres * floorness * 0.8; }",
-            "    col = c * (1.0 + 0.3 * emis) + surf * (1.0 - emis) + refl * (1.0 - emis);",
+            "    col = c * (1.0 + 0.3 * emis) * (1.0 - gl) + surf * (1.0 - emis) + refl * (1.0 - emis);",
             "  } else {",
             "    col = c * (1.0 + 0.3 * emis) + vec3(0.03, 0.035, 0.06) * (1.0 - emis);",
             "  }",
             "  float fog = 1.0 - exp(-dist * 0.016); col = mix(col, skyCol, fog * 0.9 * (1.0 - 0.6 * emis) * (1.0 - uTrack));",   // white track: no fog
-            "  col = mix(col, mix(vec3(0.0), WHITE_BG, uTrack), uTrack > 0.5 ? whiteFar(dist, emis) : bgBlack);",   // white track: background models flat white, no sky or fog through them
+            "  col = mix(col, uTrack > 0.5 ? concreteFar(C_NIGHT_FILL, C_NIGHT_SUN) : vec3(0.0), uTrack > 0.5 ? whiteFar(dist, emis) : bgBlack);",   // white track: background models flat white, no sky or fog through them
             "  gl_FragColor = vec4(col, 0.0);",
             "}"
         ].join("\n"),
@@ -752,7 +767,7 @@
             "    vec3 amb = vec3(0.07, 0.06, 0.12) * (rtMode() ? rtAoAt(vUv) : 1.0);",
             "    vec3 direct = sunCol * 2.6 * ndl * sh;",
             "    vec3 surf = vec3(0.26, 0.26, 0.29) * (amb + direct);",
-            "    if (uTrack > 0.5) surf = dullLine(concrete(vUv, P, N, ndl * sh, vec3(1.0, 0.82, 0.72)), c, gl);",   // white track: white concrete with AO, shadowed, tinted by the light
+            "    if (uTrack > 0.5) surf = dullLine(concrete(vUv, P, N, ndl * sh, C_DUSK_FILL, C_DUSK_SUN), c, gl);",   // white track: white concrete with AO, shadowed, tinted by the light
             "    vec3 Hv = normalize(L - normalize(P));",
             "    surf += sunCol * 0.05 * pow(max(dot(N, Hv), 0.0), 8.0) * sh * ndl * (1.0 - uTrack);",   // sheen: black track only (white is matte concrete)
             "    float floorness = smoothstep(0.35, 0.8, dot(uRot * N, SKY_UP));",
@@ -760,13 +775,13 @@
             "    float upF = floorness; floorness = max(floorness, 1.0 - smoothstep(35.0, 60.0, lz));",
             "    if (uTrack < 0.5 && floorness > 0.01 && emis < 0.9) { float fade; vec3 Nr = normalize(mix(N, SKY_UP * uRot, upF)); vec3 rc = reflectRay(P, Nr, fade); refl = rc * smoothstep(0.06, 0.3, lum(rc)) * fade;",
             "      float fres = 0.3 + 0.7 * pow(1.0 - max(dot(-normalize(P), N), 0.0), 3.0); refl *= fres * floorness * 0.8; }",
-            "    col = c * (1.0 + 0.3 * emis) + surf * (1.0 - emis) + refl * (1.0 - emis);",
+            "    col = c * (1.0 + 0.3 * emis) * (1.0 - gl) + surf * (1.0 - emis) + refl * (1.0 - emis);",
             "    bgBlack = smoothstep(10.0, 22.0, lz) * (1.0 - emis);",   // background buildings/towers: plain black, as in Sunny
             "  } else {",
             "    col = c * (1.0 + 0.3 * emis) + vec3(0.04, 0.03, 0.05) * (1.0 - emis);",
             "  }",
             "  float fog = 1.0 - exp(-dist * 0.012); col = mix(col, skyCol, fog * 0.8 * (1.0 - 0.6 * emis) * (1.0 - uTrack));",   // white track: no fog
-            "  col = mix(col, mix(vec3(0.0), WHITE_BG, uTrack), uTrack > 0.5 ? whiteFar(dist, emis) : bgBlack);",   // white track: background models flat white, no sky or fog through them
+            "  col = mix(col, uTrack > 0.5 ? concreteFar(C_DUSK_FILL, C_DUSK_SUN) : vec3(0.0), uTrack > 0.5 ? whiteFar(dist, emis) : bgBlack);",   // white track: background models flat white, no sky or fog through them
             "  gl_FragColor = vec4(col, 0.0);",
             "}"
         ].join("\n"),
@@ -781,8 +796,8 @@
             "  float lz = linZ(d); vec3 P = viewPos(vUv, lz); vec3 N = normalAt(vUv, P); vec3 L = uLight.xyz;",
             "  float ndl = max(dot(N, L), 0.0);",
             "  float gl = whiteLine(c, emis); emis -= gl;",   // grid lines are dull joints, not neon
-            "  vec3 surf = rtMode() ? dullLine(concreteAo(P, ndl * softShadow(P, N), vec3(1.0), rtAoAt(vUv)), c, gl) : dullLine(concreteAo(P, ndl, vec3(1.0), 1.0), c, gl);",   // lighting Off: no shadows and no ambient occlusion, only the face shading
-            "  surf = mix(surf, WHITE_BG, whiteFar(lz, emis));",
+            "  vec3 surf = rtMode() ? dullLine(concreteAo(P, N, ndl * softShadow(P, N), C_OFF_FILL, C_OFF_SUN, rtAoAt(vUv)), c, gl) : dullLine(concreteAo(P, N, ndl, C_OFF_FILL, C_OFF_SUN, 1.0), c, gl);",   // lighting Off: no shadows and no ambient occlusion, only the face shading
+            "  surf = mix(surf, concreteFar(C_OFF_FILL, C_OFF_SUN), whiteFar(lz, emis));",
             "  gl_FragColor = vec4(mix(surf, c, emis), 0.0);",
             "}"
         ].join("\n"),
@@ -901,7 +916,7 @@
             shadowPass("night"),
             { fs: "night", in: "scene", out: "a", in2: "h3" },
             { fs: "rays", in: "a", out: "h1", p: [1.0, 0.95, 0.045] },
-            { fs: "bright", in: "a", out: "h2", p: [0.5] },
+            { fs: "bright", in: "a", in2: "scene", out: "h2", p: [0.5, 1] },
             { fs: "blur", in: "h2", out: "h3", p: [1, 0, 1.6] },
             { fs: "blur", in: "h3", out: "h2", p: [0, 1, 1.6] },
             { fs: "lcomp", in: "a", in2: "h1", in3: "h2", out: "lit", p: [0.55, 0.65, 0.95], q: [0.7] }
@@ -912,7 +927,7 @@
         shadowPass("sunset"),
         { fs: "sunset", in: "scene", out: "a", in2: "h3" },
         { fs: "rays", in: "a", out: "h1", p: [1.0, 0.95, 0.05] },
-        { fs: "bright", in: "a", out: "h2", p: [0.5] },
+        { fs: "bright", in: "a", in2: "scene", out: "h2", p: [0.5, 1] },
         { fs: "blur", in: "h2", out: "h3", p: [1, 0, 1.6] },
         { fs: "blur", in: "h3", out: "h2", p: [0, 1, 1.6] },
         { fs: "lcompSky", in: "a", in2: "h1", in3: "h2", out: "lit", p: [1.0, 0.4, 0.15], q: [0.6] }
